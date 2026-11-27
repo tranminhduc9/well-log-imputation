@@ -116,7 +116,7 @@ def _save_visualization_results(output_dir, metrics, runs, history, scenarios, c
 
 
 def run_experiment(args, project_root, settings, *, save_outputs=True, summary_only=False,
-                   return_history=False, visualization_only=False):
+                   return_history=False, visualization_only=False, save_checkpoints=False):
     """Run fixed settings, selecting model weights on validation before scoring test.
 
     Paths and device come directly from the notebook. With evaluate_test=False,
@@ -128,6 +128,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     With summary_only=True, each fitted model is scored in memory and the only
     output is the test comparison CSV. The return value is the CSV path.
     With visualization_only=True, evaluate in memory and write the four report CSVs.
+    Set save_checkpoints=True to also save the fitted models in visualization mode.
     Test runs save test evaluation metrics only; validation still selects the
     checkpoint and remains in the per-epoch training history.
     """
@@ -137,6 +138,8 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         raise ValueError('Returning training history requires in-memory tuning.')
     if summary_only and visualization_only:
         raise ValueError('Choose one report format.')
+    if save_checkpoints and (not save_outputs or not visualization_only):
+        raise ValueError('Checkpoint export requires visualization report output.')
     report_only = summary_only or visualization_only
     if report_only and not args.evaluate_test:
         raise ValueError('The test comparison requires test evaluation.')
@@ -193,7 +196,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
             for seed in (seeds[:1] if name == 'locf' else seeds):
                 set_seed(seed)
                 folder = output_dir / name / f'seed_{seed}'
-                if save_artifacts:
+                if save_artifacts or save_checkpoints:
                     folder.mkdir(parents=True, exist_ok=True)
                 config = make_config(name, common, settings, seed, args, folder)
                 model = MODEL_CLASSES[name](config)
@@ -204,7 +207,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                     started = synchronized_time(config.device)
                     model.fit(data['train'], monitor)
                     fit_seconds = synchronized_time(config.device) - started
-                artifact = _save_checkpoint(model, folder) if save_artifacts else None
+                artifact = _save_checkpoint(model, folder) if save_artifacts or save_checkpoints else None
                 manifest['runs'].append({
                     'model': name, 'label': LABELS[name], 'seed': seed, 'config': asdict(config),
                     'fit_seconds': fit_seconds, 'best_epoch': getattr(model.backend, 'best_epoch', None),

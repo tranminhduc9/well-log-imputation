@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from IPython.core.inputtransformer2 import TransformerManager
 
-from src.experiments.registry import MODEL_CLASSES, make_config
+from src.experiments.registry import make_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,14 +62,14 @@ class NotebookTests(unittest.TestCase):
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), 'training_args', 'exec'), scope)
         args = scope['args']
         self.assertCountEqual(args.seeds, (912, 219, 129))
-        self.assertCountEqual(args.models, MODEL_CLASSES)
+        self.assertCountEqual(args.models, ('locf', 'xgboost', 'saits', 'conv_saits', 'flexlognet'))
         self.assertEqual(args.xgb_estimators, constants['MODEL_SETTINGS']['xgboost']['n_estimators'])
         for name in args.models:
             with self.subTest(model=name), patch('torch.cuda.is_available', return_value=True):
                 config = make_config(name, {'seq_len': 256, 'n_features': 4},
                                      constants['MODEL_SETTINGS'], args.seeds[0], args, self.root)
                 self.assertEqual(config.seed, args.seeds[0])
-                if name in ('brits', 'saits', 'flexlognet', 'conv_saits'):
+                if name in ('saits', 'flexlognet', 'conv_saits'):
                     self.assertEqual(config.epochs, constants['NEURAL_EPOCHS'])
                     self.assertEqual(config.patience, constants['NEURAL_PATIENCE'])
 
@@ -84,7 +84,8 @@ class NotebookTests(unittest.TestCase):
                          DEVICE='cpu', MODELS=('locf',), SEEDS=(129,), NEURAL_EPOCHS=1,
                          NEURAL_PATIENCE=1, pd=pd, display=displays.append, FileLink=Path)
             exec(compile(source, 'training_comparison', 'exec'), scope)
-        run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'], visualization_only=True)
+        run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'],
+                                    visualization_only=True, save_checkpoints=True)
         self.assertEqual(list(self.root.iterdir()), [path])
         self.assertEqual([link.name for link in displays[1:]], [
             'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',

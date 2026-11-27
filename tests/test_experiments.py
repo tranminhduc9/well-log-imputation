@@ -202,6 +202,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertGreater(runtime.at['saits', 'inference_ms_per_sample'], 0)
         self.assertGreater(runtime.at['saits', 'fit_seconds'], 0)
         self.assertTrue(pd.isna(runtime.at['locf', 'inference_ms_per_sample']))
+        args.output_dir = self.root / 'visualization_with_checkpoints'
+        report_dir = run_experiment(args, PROJECT_ROOT, settings, visualization_only=True,
+                                    save_checkpoints=True)
+        self.assertEqual(
+            {p.relative_to(report_dir).as_posix() for p in report_dir.rglob('*') if p.is_file()},
+            {'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
+             'locf/seed_129/config.json', 'saits/seed_129/model.pt', 'saits/seed_219/model.pt'},
+        )
+        restored = torch.load(report_dir / 'saits/seed_129/model.pt', weights_only=False,
+                              map_location='cpu')
+        self.assertTrue(restored['state_dict'])
         args.output_dir = output
 
         artifact_paths = [entry["artifact"] for entry in result["runs"] if entry["model"] == "locf"]
