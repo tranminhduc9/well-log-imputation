@@ -22,3 +22,12 @@ Dữ liệu được chia theo giếng thành train, validation và test. Sai s�
 
 ## Cách chạy
 
+Từ thư mục gốc, cài thư viện và tiền xử lý các tệp LAS trong `data/raw/`.
+
+```bash
+python -m pip install -r requirements.txt
+python -m src.preprocessing.run_preprocessing
+python -m unittest discover -s tests
+```
+
+Các notebook tinh chỉnh và huấn luyện dùng đường dẫn dữ liệu trên Kaggle. Notebook trực quan hóa đọc `results/models/test_model_comparison.csv` khi chạy cục bộ.

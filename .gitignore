@@ -68,5 +68,6 @@ Thumbs.db
 !data/processed/.gitkeep
 
 # Archived obsolete files and temporary runs
+/tmp/
 /.cleanup_archive/
 image/

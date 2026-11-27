@@ -73,20 +73,22 @@ class NotebookTests(unittest.TestCase):
                     self.assertEqual(config.epochs, constants['NEURAL_EPOCHS'])
                     self.assertEqual(config.patience, constants['NEURAL_PATIENCE'])
 
-    def test_training_notebook_publishes_only_the_comparison(self):
-        source = code_cell('train_models', 'csv_path =')
-        path = self.root / 'test_model_comparison.csv'
+    def test_training_notebook_links_only_the_visualization_inputs(self):
+        source = code_cell('train_models', 'results_dir =')
+        path = self.root / 'summary.csv'
         pd.DataFrame({'Mô hình': ['SAITS'], 'RMSE': ['0.1236 ± 0.0093']}).to_csv(path, index=False)
-        with patch('src.experiments.runner.run_experiment', return_value=path) as run:
+        with patch('src.experiments.runner.run_experiment', return_value=self.root) as run:
             displays = []
             scope = dict(run_experiment=run, PROJECT_ROOT=ROOT, MODEL_SETTINGS={'xgboost': {'n_estimators': 2}},
                          Namespace=argparse.Namespace, DATA_ROOT=self.root, OUTPUT_ROOT=self.root,
                          DEVICE='cpu', MODELS=('locf',), SEEDS=(129,), NEURAL_EPOCHS=1,
                          NEURAL_PATIENCE=1, pd=pd, display=displays.append, FileLink=Path)
             exec(compile(source, 'training_comparison', 'exec'), scope)
-        run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'], summary_only=True)
+        run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'], visualization_only=True)
         self.assertEqual(list(self.root.iterdir()), [path])
-        self.assertEqual(displays[-1], path)
+        self.assertEqual([link.name for link in displays[1:]], [
+            'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
+        ])
         self.assertEqual(displays[0].at[0, 'RMSE'], '0.1236 ± 0.0093')
 
     def test_tuning_weights_scenarios_and_seeds_equally(self):
@@ -159,40 +161,46 @@ class NotebookTests(unittest.TestCase):
             self.assertTrue(frame['step_type'].eq('iteration' if name == 'xgboost' else 'epoch').all())
         self.assertEqual(curves.query("model == 'xgboost'")['log'].unique().tolist(), ['GR'])
 
-    def test_visualization_reads_only_the_comparison_csv(self):
+    def test_visualization_uses_saved_results_and_consistent_model_colors(self):
         models_dir = self.root / 'results' / 'models'
         models_dir.mkdir(parents=True)
-        csv_path = models_dir / 'test_model_comparison.csv'
-        metrics = ['RMSE', 'MAE', 'MAPE (%)', 'MSE', 'R²']
-        pd.DataFrame({
-            'Mô hình': ['LOCF', 'FlexLogNet', 'LOCF', 'FlexLogNet'],
-            'Kịch bản': ['Single', 'Single', 'Block-20', 'Block-20'],
-            **{metric: ['0.1000', '0.2000 ± 0.0300', '0.3000', '0.4000 ± 0.0500']
-               for metric in metrics},
-            'Số tham số': [0, 100, 0, 100],
-        }).to_csv(csv_path, index=False, encoding='utf-8-sig')
-        displays, figures, scope = [], [], {}
+        pd.DataFrame([
+            {'Mô hình': 'LOCF', 'Kịch bản': 'Single', 'RMSE': '1.2', 'MAE': '0.5'},
+            {'Mô hình': 'SAITS', 'Kịch bản': 'Single', 'RMSE': '0.2 ± 0.03', 'MAE': '0.1 ± 0.02'},
+        ]).to_csv(models_dir / 'summary.csv', index=False)
+        pd.DataFrame([
+            dict(label='SAITS', scenario='Single', log='GR', seed=129, rmse=2., mae=1.),
+            dict(label='SAITS', scenario='Single', log='RHOB', seed=129, rmse=4., mae=2.),
+            dict(label='SAITS', scenario='Single', log='GR', seed=219, rmse=2., mae=1.),
+        ]).to_csv(models_dir / 'test_metrics_by_log.csv', index=False)
+        pd.DataFrame([
+            dict(label=name, step_type='epoch', step=1, validation_rmse=.3)
+            for name in ('SAITS', 'FlexLogNet', 'Conv-SAITS', 'XGBoost')
+        ]).to_csv(models_dir / 'learning_curves.csv', index=False)
+        pd.DataFrame([
+            dict(model=name, fit_seconds=120, inference_ms_per_sample=1.)
+            for name in ('saits', 'flexlognet', 'conv_saits', 'xgboost')
+        ]).to_csv(models_dir / 'runtime_summary.csv', index=False)
+
+        figures, scope = [], {}
         with patch.object(Path, 'cwd', return_value=self.root / 'notebook'):
-            exec(code_cell('visualize_results', 'CSV_PATH ='), scope)
-        scope['display'] = displays.append
-        exec(code_cell('visualize_results', 'display(summary)'), scope)
+            exec(code_cell('visualize_results', 'def read_result'), scope)
         with patch.object(plt, 'show', side_effect=lambda: figures.append(plt.gcf())):
-            exec(code_cell('visualize_results', 'def plot_metric'), scope)
-        self.assertEqual(scope['CSV_PATH'], csv_path)
-        self.assertEqual(displays[0]['Số tham số'].tolist(), ['0', '100', '0', '100'])
-        self.assertEqual(displays[0].at[1, 'RMSE'], '0.2000 ± 0.0300')
-        self.assertEqual(set(path.name for path in scope['FIG_DIR'].iterdir()),
-                         {'test_rmse.png', 'test_mae.png', 'test_mape.png', 'test_mse.png', 'test_r2.png'})
-        self.assertEqual(len(figures), 5)
-        for figure in figures:
-            axis, = figure.axes
-            locf, flex, errors = axis.containers
-            self.assertEqual(locf.get_label(), 'LOCF')
-            self.assertEqual(flex.get_label(), 'FlexLogNet')
-            np.testing.assert_allclose(flex.datavalues, [0.2, 0.4])
-            segments = errors.lines[2][0].get_segments()
-            np.testing.assert_allclose([segment[:, 1] for segment in segments],
-                                       [[0.17, 0.23], [0.35, 0.45]])
+            for cell in code_cells('visualize_results')[1:]:
+                exec(cell, scope)
+        self.assertEqual(scope['RESULTS'] / 'models', models_dir)
+        self.assertEqual([len(fig.axes) for fig in figures], [2, 4, 4, 1, 2])
+        self.assertAlmostEqual(figures[0].axes[0].containers[0].datavalues[0], 1.2)
+        self.assertEqual([line.get_label() for line in figures[3].axes[0].lines],
+                         ['SAITS', 'FlexLogNet', 'Conv-SAITS'])
+        colors = ['#2ca02c', '#d62728', '#9467bd']
+        self.assertEqual([line.get_color() for line in figures[3].axes[0].lines], colors)
+        self.assertEqual([matplotlib.colors.to_hex(bar.get_facecolor())
+                          for bar in figures[4].axes[0].patches], colors)
+        self.assertEqual({path.name for path in scope['FIG_DIR'].glob('*.png')}, {
+            'test_rmse_mae_overall.png', 'test_rmse_by_log.png', 'test_mae_by_log.png',
+            'learning_curves.png', 'model_runtime.png',
+        })
 
 
 if __name__ == '__main__':

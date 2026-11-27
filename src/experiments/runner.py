@@ -4,7 +4,8 @@ from dataclasses import asdict
 import gc
 import logging
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from statistics import fmean
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import joblib
 import pandas as pd
@@ -70,8 +71,52 @@ def _save_results(output_dir, manifest, metrics, history):
     summary.to_csv(output_dir / 'summary.csv', index=False)
 
 
+def _inference_ms_per_window(model, datasets):
+    """Measure one-window inference using the same sampling as the previous report."""
+    samples = []
+    for dataset in datasets.values():
+        for index in range(min(8, len(dataset['X']))):
+            inputs = {key: dataset[key][index:index + 1] for key in ('X', 'depth') if key in dataset}
+            for _ in range(3):
+                model.impute(inputs)
+            start = synchronized_time(model.config.device)
+            for _ in range(5):
+                model.impute(inputs)
+            samples.append(1000 * (synchronized_time(model.config.device) - start) / 5)
+    return fmean(samples)
+
+
+def _save_visualization_results(output_dir, metrics, runs, history, scenarios, curve_seed):
+    summary = format_test_comparison(summarize_test_models(metrics, runs), scenarios)
+    details = pd.DataFrame(metrics).query("level == 'log' and units == 'original'")
+    logs = details.rename(columns={'group': 'log'}).reindex(columns=[
+        'model', 'label', 'seed', 'scenario', 'log', 'count', 'rmse', 'mae',
+    ])
+    curves = pd.DataFrame(history, columns=['model', 'seed', 'epoch', 'validation_rmse'])
+    curves = curves.rename(columns={'epoch': 'step'}).merge(
+        pd.DataFrame(runs)[['model', 'seed', 'label', 'best_epoch']], on=['model', 'seed'], how='left',
+    )
+    curves = curves.query('seed == @curve_seed').dropna(subset=['validation_rmse']).assign(
+        step_type='epoch', log='', selected=lambda frame: frame['step'].eq(frame['best_epoch']),
+    )[['model', 'label', 'seed', 'step_type', 'step', 'log', 'validation_rmse', 'selected']]
+    runtime_columns = ['best_epoch', 'fit_seconds', 'parameters', 'epochs_run', 'train_s_per_epoch',
+                       'inference_ms_per_sample']
+    runtime = pd.DataFrame(runs).reindex(columns=['model', *runtime_columns])
+    runtime[runtime_columns] = runtime[runtime_columns].astype(float)
+    runtime = runtime.groupby('model', sort=False)[runtime_columns].mean().reset_index()
+    tables = {'summary.csv': summary, 'test_metrics_by_log.csv': logs,
+              'learning_curves.csv': curves, 'runtime_summary.csv': runtime}
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_dir) as staging:
+        for filename, table in tables.items():
+            table.to_csv(Path(staging) / filename, index=False, encoding='utf-8-sig')
+        for filename in tables:
+            (Path(staging) / filename).replace(output_dir / filename)
+    return output_dir
+
+
 def run_experiment(args, project_root, settings, *, save_outputs=True, summary_only=False,
-                   return_history=False):
+                   return_history=False, visualization_only=False):
     """Run fixed settings, selecting model weights on validation before scoring test.
 
     Paths and device come directly from the notebook. With evaluate_test=False,
@@ -82,6 +127,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     In tuning mode, return_history=True returns (validation metrics, training history).
     With summary_only=True, each fitted model is scored in memory and the only
     output is the test comparison CSV. The return value is the CSV path.
+    With visualization_only=True, evaluate in memory and write the four report CSVs.
     Test runs save test evaluation metrics only; validation still selects the
     checkpoint and remains in the per-epoch training history.
     """
@@ -89,9 +135,12 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         raise ValueError('In-memory tuning must not evaluate test data.')
     if return_history and (save_outputs or summary_only):
         raise ValueError('Returning training history requires in-memory tuning.')
-    if summary_only and not args.evaluate_test:
+    if summary_only and visualization_only:
+        raise ValueError('Choose one report format.')
+    report_only = summary_only or visualization_only
+    if report_only and not args.evaluate_test:
         raise ValueError('The test comparison requires test evaluation.')
-    save_artifacts = save_outputs and not summary_only
+    save_artifacts = save_outputs and not report_only
     names, seeds = tuple(args.models), tuple(args.seeds)
     if not names or len(set(names)) != len(names) or set(names) - MODEL_CLASSES.keys():
         raise ValueError('Select unique supported model names.')
@@ -99,6 +148,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds
     ):
         raise ValueError('Seeds must be unique integers in [0, 2**32).')
+    curve_seed = 129 if 129 in seeds else seeds[0]
 
     data_root = Path(args.data_root)
     output_dir = Path(args.output_dir).resolve()
@@ -165,9 +215,19 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                 })
                 if save_artifacts or return_history:
                     history.extend(_history_rows(model))
+                if visualization_only and name not in ('locf', 'xgboost'):
+                    epoch_rows = _history_rows(model)
+                    if seed == curve_seed:
+                        history.extend(epoch_rows)
+                    train_seconds = [point['train_seconds'] for point in epoch_rows if 'train_seconds' in point]
+                    manifest['runs'][-1].update(
+                        epochs_run=len(epoch_rows),
+                        train_s_per_epoch=fmean(train_seconds) if train_seconds else None,
+                        inference_ms_per_sample=_inference_ms_per_window(model, data['test']),
+                    )
                 _save_results(result_dir, manifest, metrics, history)
-                if summary_only or not args.evaluate_test:
-                    split = 'test' if summary_only else 'val'
+                if report_only or not args.evaluate_test:
+                    split = 'test' if report_only else 'val'
                     metrics.extend(evaluate_details(model, data[split], preprocessing, name, seed, split))
                     _save_results(result_dir, manifest, metrics, history)
                 del model
@@ -192,6 +252,9 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                     torch.cuda.empty_cache()
         manifest['status'] = 'complete'
         _save_results(result_dir, manifest, metrics, history)
+        if visualization_only:
+            return _save_visualization_results(output_dir, metrics, manifest['runs'], history,
+                                               data['test'], curve_seed)
         if summary_only:
             summary = summarize_test_models(metrics, manifest['runs'])
             comparison = format_test_comparison(summary, data['test'])

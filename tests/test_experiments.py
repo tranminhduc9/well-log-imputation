@@ -178,6 +178,30 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(comparison.loc['LOCF', 'Số tham số'].eq('0').all())
         self.assertTrue(comparison.loc['XGBoost', 'Số tham số'].eq('').all())
         self.assertTrue((comparison.loc['Conv-SAITS', 'Số tham số'].astype(int) > 0).all())
+
+        args.models = ('locf', 'saits')
+        args.output_dir = self.root / 'visualization'
+        report_dir = run_experiment(args, PROJECT_ROOT, settings, visualization_only=True)
+        self.assertEqual({file.name for file in report_dir.iterdir()}, {
+            'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
+        })
+        pd.testing.assert_frame_equal(
+            pd.read_csv(report_dir / 'summary.csv', keep_default_na=False, dtype=str)
+            .set_index(['Mô hình', 'Kịch bản']),
+            comparison.loc[comparison.index.get_level_values('Mô hình').isin(['LOCF', 'SAITS'])],
+            check_dtype=False,
+        )
+        logs = pd.read_csv(report_dir / 'test_metrics_by_log.csv')
+        self.assertEqual(set(logs['label']), {'LOCF', 'SAITS'})
+        self.assertEqual(list(logs), ['model', 'label', 'seed', 'scenario', 'log', 'count', 'rmse', 'mae'])
+        self.assertTrue(np.isfinite(logs[['rmse', 'mae']]).all().all())
+        curves = pd.read_csv(report_dir / 'learning_curves.csv')
+        self.assertEqual(curves[['label', 'seed', 'step', 'selected']].values.tolist(),
+                         [['SAITS', 129, 1, True]])
+        runtime = pd.read_csv(report_dir / 'runtime_summary.csv').set_index('model')
+        self.assertGreater(runtime.at['saits', 'inference_ms_per_sample'], 0)
+        self.assertGreater(runtime.at['saits', 'fit_seconds'], 0)
+        self.assertTrue(pd.isna(runtime.at['locf', 'inference_ms_per_sample']))
         args.output_dir = output
 
         artifact_paths = [entry["artifact"] for entry in result["runs"] if entry["model"] == "locf"]
