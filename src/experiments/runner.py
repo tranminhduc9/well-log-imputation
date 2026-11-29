@@ -12,6 +12,7 @@ import pandas as pd
 import torch
 
 from src.models._training import synchronized_time
+from src.preprocessing.pipeline import MISSING_SCENARIOS
 from .data import load_and_check_data
 from .evaluation import evaluate_details, format_test_comparison, summarize, summarize_test_models
 from .inference import restore_run
@@ -163,6 +164,10 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         'data_root': str(data_root.resolve()), 'evaluate_test': args.evaluate_test, 'runs': [],
         'evaluation_splits': ['test'] if args.evaluate_test else ['val'],
         'selection': 'Mean validation RMSE across four scenarios; no seed selection.',
+        'evaluation_masks': {
+            'base_seeds': seeds, 'scenario_order': MISSING_SCENARIOS,
+            'seed_rule': 'Run seed plus zero-based scenario index, applied separately to each split.',
+        },
         'std_definition': 'Sample standard deviation across seeds (ddof=1).',
         'test_role': 'Development test split; not an untouched holdout.',
     }
@@ -174,7 +179,16 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     logger.setLevel(logging.INFO)
     try:
         # 1. Read data and validate every configuration before training.
-        preprocessing, data, metadata, hashes = load_and_check_data(data_root, args.evaluate_test)
+        preprocessing, data, metadata, hashes = load_and_check_data(
+            data_root, args.evaluate_test, mask_seed=seeds[0],
+        )
+        data_by_seed = {seeds[0]: data}
+        for seed in seeds[1:]:
+            _, data_by_seed[seed], _, seed_hashes = load_and_check_data(
+                data_root, args.evaluate_test, mask_seed=seed,
+            )
+            if hashes != seed_hashes:
+                raise ValueError('Preprocessed data changed between mask generations.')
         manifest.update(data_sha256=hashes)
         if save_artifacts:
             manifest['provenance'] = source_info(project_root)
@@ -185,7 +199,6 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         if save_artifacts:
             save_json(output_dir / 'preprocessing_parameters.json', preprocessing)
         common = {'seq_len': preprocessing['segment_length'], 'n_features': len(preprocessing['log_columns'])}
-        validation = {**next(iter(data['val'].values())), 'validation_scenarios': data['val']}
         for name in names:
             make_config(name, common, settings, seeds[0], args, output_dir)
         manifest['status'] = 'training'
@@ -193,7 +206,8 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
 
         # 2. Train and select weights on validation.
         for name in names:
-            for seed in (seeds[:1] if name == 'locf' else seeds):
+            for seed in seeds:
+                data = data_by_seed[seed]
                 set_seed(seed)
                 folder = output_dir / name / f'seed_{seed}'
                 if save_artifacts or save_checkpoints:
@@ -203,6 +217,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                 LOGGER.info('%s | seed=%d | %s', LABELS[name], seed, asdict(config))
                 fit_seconds = None
                 if name != 'locf':
+                    validation = {**next(iter(data['val'].values())), 'validation_scenarios': data['val']}
                     monitor = data['val']['Block-20'] if name == 'xgboost' else validation
                     started = synchronized_time(config.device)
                     model.fit(data['train'], monitor)
@@ -246,7 +261,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                 model = restore_run({**run, 'artifact': str(output_dir / run['artifact'])},
                                     device=run['config']['device'] if run['model'] != 'locf' else 'cpu',
                                     batch_size=run['config']['batch_size'])
-                metrics.extend(evaluate_details(model, data['test'], preprocessing,
+                metrics.extend(evaluate_details(model, data_by_seed[run['seed']]['test'], preprocessing,
                                                 run['model'], run['seed'], 'test'))
                 _save_results(result_dir, manifest, metrics, history)
                 del model
@@ -257,10 +272,10 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
         _save_results(result_dir, manifest, metrics, history)
         if visualization_only:
             return _save_visualization_results(output_dir, metrics, manifest['runs'], history,
-                                               data['test'], curve_seed)
+                                               preprocessing['missing_scenarios'], curve_seed)
         if summary_only:
             summary = summarize_test_models(metrics, manifest['runs'])
-            comparison = format_test_comparison(summary, data['test'])
+            comparison = format_test_comparison(summary, preprocessing['missing_scenarios'])
             output_dir.mkdir(parents=True, exist_ok=True)
             output = output_dir / 'test_model_comparison.csv'
             with NamedTemporaryFile(dir=output_dir, suffix='.tmp', delete=False) as stream:

@@ -6,12 +6,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.preprocessing.pipeline import MISSING_SCENARIOS, BLOCK_LENGTHS
+from src.preprocessing.pipeline import MISSING_SCENARIOS, BLOCK_LENGTHS, create_fixed_scenario_masks
 from .utils import sha256
 
 
-def load_and_check_data(data_root, evaluate_test):
-    """Fail before training on split overlap, invalid masks or bad scaling."""
+def load_and_check_data(data_root, evaluate_test, *, mask_seed=None):
+    """Validate splits and use saved masks or generate fixed masks for a run seed."""
     root = Path(data_root)
     parameter_path = root / "preprocessing_parameters.json"
     preprocessing = json.loads(parameter_path.read_text(encoding="utf-8"))
@@ -59,9 +59,16 @@ def load_and_check_data(data_root, evaluate_test):
                 datasets[split]["depth"] = depth
             continue
         datasets[split] = {}
+        generated_masks = (
+            create_fixed_scenario_masks(values, mask_seed) if mask_seed is not None else None
+        )
         for scenario in scenarios:
-            mask_path = root / split / f"mask_{scenario.lower().replace('-', '_')}.npy"
-            mask = np.load(mask_path, allow_pickle=False)
+            if generated_masks is None:
+                mask_path = root / split / f"mask_{scenario.lower().replace('-', '_')}.npy"
+                mask = np.load(mask_path, allow_pickle=False)
+                files.append(mask_path)
+            else:
+                mask = generated_masks[scenario]
             if mask.shape != values.shape or not np.isin(mask, [0, 1]).all():
                 raise ValueError(f"Invalid mask for {split}/{scenario}.")
             mask = mask.astype(bool)
@@ -80,6 +87,5 @@ def load_and_check_data(data_root, evaluate_test):
             }
             if depth is not None:
                 datasets[split][scenario]["depth"] = depth
-            files.append(mask_path)
     fingerprints = {str(path.relative_to(root)): sha256(path) for path in files}
     return preprocessing, datasets, metadata, fingerprints

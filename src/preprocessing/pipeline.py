@@ -149,8 +149,8 @@ def run_pipeline(
         "random_seed": random_state,
         "missing_scenarios": list(MISSING_SCENARIOS),
         "block_lengths": BLOCK_LENGTHS,
-        "validation_mask_seed": random_state + 1,
-        "test_mask_seed": random_state + 2,
+        "validation_mask_seed": random_state,
+        "test_mask_seed": random_state,
     }
     return {
         "train": {"segments": train_segments, "metadata": train_metadata},
@@ -158,14 +158,14 @@ def run_pipeline(
             "segments": validation_segments,
             "metadata": validation_metadata,
             "masks": create_fixed_scenario_masks(
-                validation_segments, random_state + 1
+                validation_segments, random_state
             ),
         },
         "test": {
             "segments": test_segments,
             "metadata": test_metadata,
             "masks": create_fixed_scenario_masks(
-                test_segments, random_state + 2
+                test_segments, random_state
             ),
         },
         "parameters": parameters,

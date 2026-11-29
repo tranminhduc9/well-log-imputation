@@ -119,10 +119,15 @@ class ProtocolTests(unittest.TestCase):
                     "flexlognet": {"encoder_channels": (2, 4), "stats_hidden": 8, "batch_size": 3},
                     "conv_saits": {**small, "encoder_channels": 4, "kernel_size": 3}}
         original_evaluate = evaluate_details
+        masks_by_seed = {}
+
         def assert_phase(*positional, **kwargs):
             self.assertEqual(positional[-1], "test")
             manifest_path = self.root / "results" / "experiment_results.json"
-            self.assertEqual(len(json.loads(manifest_path.read_text())["runs"]), 11)
+            self.assertEqual(len(json.loads(manifest_path.read_text())["runs"]), 12)
+            seed = positional[-2]
+            mask = positional[1]["Single"]["indicating_mask"]
+            np.testing.assert_array_equal(mask, masks_by_seed.setdefault(seed, mask))
             return original_evaluate(*positional, **kwargs)
 
         with patch("src.experiments.runner.evaluate_details", side_effect=assert_phase):
@@ -132,17 +137,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn(": NaN", result_text)
         result = json.loads(result_text)
         self.assertEqual(result["status"], "complete")
-        self.assertEqual(len(result["runs"]), 11)
+        self.assertEqual(len(result["runs"]), 12)
+        self.assertFalse(np.array_equal(masks_by_seed[129], masks_by_seed[219]))
         self.assertFalse(Path(str(output) + ".zip").exists())  # Notebooks create the final ZIP.
         self.assertIn("src/experiments/runner.py", result["provenance"]["source_sha256"])
         for entry in result["runs"]:
             self.assertTrue((output / entry["artifact"]).is_file())
             self.assertEqual(len(entry["sha256"]), 64)
         summary = pd.read_csv(output / "summary.csv")
-        learned = summary["model"] != "locf"
-        self.assertTrue((summary.loc[learned, "n_runs"] == 2).all())
-        self.assertTrue(np.isfinite(summary.loc[learned, "rmse_std"]).all())
-        self.assertTrue(summary.loc[~learned, "rmse_std"].isna().all())
+        overall = summary["level"] == "overall"
+        self.assertTrue((summary.loc[overall, "n_runs"] == 2).all())
+        self.assertTrue(np.isfinite(summary.loc[overall, "rmse_std"]).all())
         self.assertEqual(set(summary["split"]), {"test"})
         details = pd.read_csv(output / "metrics_by_seed.csv")
         self.assertEqual(set(details["split"]), {"test"})
@@ -208,7 +213,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(
             {p.relative_to(report_dir).as_posix() for p in report_dir.rglob('*') if p.is_file()},
             {'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
-             'locf/seed_129/config.json', 'saits/seed_129/model.pt', 'saits/seed_219/model.pt'},
+             'locf/seed_129/config.json', 'locf/seed_219/config.json',
+             'saits/seed_129/model.pt', 'saits/seed_219/model.pt'},
         )
         restored = torch.load(report_dir / 'saits/seed_129/model.pt', weights_only=False,
                               map_location='cpu')

@@ -50,12 +50,13 @@ def summarize(rows):
         return pd.DataFrame()
     frame = pd.DataFrame(rows)
     grouped = frame.groupby(GROUPS, sort=False, dropna=False)
-    if frame.duplicated([*GROUPS, 'seed']).any() or (grouped['count'].nunique() != 1).any():
-        raise ValueError('Duplicate seed results or inconsistent evaluation counts.')
+    if frame.duplicated([*GROUPS, 'seed']).any():
+        raise ValueError('Duplicate seed results.')
     metrics = frame.reindex(columns=METRICS).dropna(axis='columns', how='all').columns
     statistics = grouped[list(metrics)].agg(['mean', 'std'])
     statistics.columns = [f'{metric}_{stat}' for metric, stat in statistics.columns]
-    counts = grouped.agg(n_runs=('seed', 'size'), count=('count', 'first'))
+    # Regenerating masks per seed can change the number of scored points per log.
+    counts = grouped.agg(n_runs=('seed', 'size'), count=('count', 'mean'))
     return counts.join(statistics).reset_index()
 
 
