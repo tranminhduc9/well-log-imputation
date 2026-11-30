@@ -190,7 +190,7 @@ class NotebookTests(unittest.TestCase):
             for cell in code_cells('visualize_results')[1:]:
                 exec(cell, scope)
         self.assertEqual(scope['RESULTS'] / 'models', models_dir)
-        self.assertEqual([len(fig.axes) for fig in figures], [2, 4, 4, 1, 2])
+        self.assertEqual([len(fig.axes) for fig in figures], [2, 4, 4, 1, 2, 1])
         self.assertAlmostEqual(figures[0].axes[0].containers[0].datavalues[0], 1.2)
         self.assertEqual([line.get_label() for line in figures[3].axes[0].lines],
                          ['SAITS', 'FlexLogNet', 'Conv-SAITS'])
@@ -200,7 +200,8 @@ class NotebookTests(unittest.TestCase):
                           for bar in figures[4].axes[0].patches], colors)
         self.assertEqual({path.name for path in scope['FIG_DIR'].glob('*.png')}, {
             'test_rmse_mae_overall.png', 'test_rmse_by_log.png', 'test_mae_by_log.png',
-            'learning_curves.png', 'model_runtime.png',
+            'learning_curves.png', 'convergence_checkpoints.png', 'model_runtime.png',
+            'convergence_elapsed_time.png',
         })
 
 

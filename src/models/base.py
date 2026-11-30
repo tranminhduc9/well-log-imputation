@@ -63,7 +63,6 @@ class AbstractModel(ABC):
 
     name: ClassVar[str] = "model"
     requires_training: ClassVar[bool] = True
-    requires_nan_training_input: ClassVar[bool] = False
 
     def __init__(self, config: ModelConfig | None = None) -> None:
         self.config = config or ModelConfig()
@@ -80,12 +79,6 @@ class AbstractModel(ABC):
 
         return self._backend
 
-    @property
-    def is_fitted(self) -> bool:
-        """Whether this adapter is ready to make predictions."""
-
-        return self._is_fitted
-
     def fit(
         self,
         train_set: DatasetInput,
@@ -98,11 +91,7 @@ class AbstractModel(ABC):
             None if val_set is None else self._prepare_dataset(val_set)
         )
 
-        fit_method = getattr(self._backend, "fit", None)
-        if not callable(fit_method):
-            raise TypeError(f"Backend for '{self.name}' must implement fit().")
-
-        fit_method(train_set=train_data, val_set=validation_data)
+        self._backend.fit(train_set=train_data, val_set=validation_data)
         self._is_fitted = True
         return self
 
@@ -122,11 +111,7 @@ class AbstractModel(ABC):
             raise RuntimeError(f"Model '{self.name}' must be fitted first.")
 
         dataset = self._prepare_dataset(data, mask)
-        predict_method = getattr(self._backend, "predict", None)
-        if not callable(predict_method):
-            raise TypeError(f"Backend for '{self.name}' must implement predict().")
-
-        raw_prediction = predict_method(dataset)
+        raw_prediction = self._backend.predict(dataset)
         prediction = (
             {"imputation": np.asarray(raw_prediction)}
             if not isinstance(raw_prediction, Mapping)
