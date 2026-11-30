@@ -73,24 +73,17 @@ class NotebookTests(unittest.TestCase):
                     self.assertEqual(config.epochs, constants['NEURAL_EPOCHS'])
                     self.assertEqual(config.patience, constants['NEURAL_PATIENCE'])
 
-    def test_training_notebook_links_only_the_visualization_inputs(self):
+    def test_training_notebook_requests_visualization_exports_and_checkpoints(self):
         source = code_cell('train_models', 'results_dir =')
-        path = self.root / 'summary.csv'
-        pd.DataFrame({'Mô hình': ['SAITS'], 'RMSE': ['0.1236 ± 0.0093']}).to_csv(path, index=False)
         with patch('src.experiments.runner.run_experiment', return_value=self.root) as run:
-            displays = []
             scope = dict(run_experiment=run, PROJECT_ROOT=ROOT, MODEL_SETTINGS={'xgboost': {'n_estimators': 2}},
                          Namespace=argparse.Namespace, DATA_ROOT=self.root, OUTPUT_ROOT=self.root,
                          DEVICE='cpu', MODELS=('locf',), SEEDS=(129,), NEURAL_EPOCHS=1,
-                         NEURAL_PATIENCE=1, pd=pd, display=displays.append, FileLink=Path)
+                         NEURAL_PATIENCE=1)
             exec(compile(source, 'training_comparison', 'exec'), scope)
         run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'],
                                     visualization_only=True, save_checkpoints=True)
-        self.assertEqual(list(self.root.iterdir()), [path])
-        self.assertEqual([link.name for link in displays[1:]], [
-            'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
-        ])
-        self.assertEqual(displays[0].at[0, 'RMSE'], '0.1236 ± 0.0093')
+        self.assertEqual(scope['results_dir'], self.root)
 
     def test_tuning_weights_scenarios_and_seeds_equally(self):
         node = next(node for node in notebook_ast('finetune_hyper').body
@@ -175,34 +168,66 @@ class NotebookTests(unittest.TestCase):
             dict(label='SAITS', scenario='Single', log='GR', seed=219, rmse=2., mae=1.),
         ]).to_csv(models_dir / 'test_metrics_by_log.csv', index=False)
         pd.DataFrame([
-            dict(label=name, step_type='epoch', step=1, validation_rmse=.3)
+            dict(label=name, seed=129, step_type='epoch', step=1, validation_rmse=.3)
             for name in ('SAITS', 'FlexLogNet', 'Conv-SAITS', 'XGBoost')
         ]).to_csv(models_dir / 'learning_curves.csv', index=False)
         pd.DataFrame([
-            dict(model=name, fit_seconds=120, inference_ms_per_sample=1.)
+            dict(model=name, fit_seconds=120, train_s_per_epoch=6., inference_ms_per_sample=1.)
             for name in ('saits', 'flexlognet', 'conv_saits', 'xgboost')
         ]).to_csv(models_dir / 'runtime_summary.csv', index=False)
+        for name in ('saits', 'flexlognet', 'conv_saits'):
+            checkpoint = models_dir / name / 'seed_129' / 'model.pt'
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.touch()
 
-        figures, scope = [], {}
+        figures, displays, messages = [], [], []
+        scope = {'print': messages.append}
         with patch.object(Path, 'cwd', return_value=self.root / 'notebook'):
             exec(code_cell('visualize_results', 'def read_result'), scope)
-        with patch.object(plt, 'show', side_effect=lambda: figures.append(plt.gcf())):
+        original_close = plt.close
+
+        def capture_figure(fig):
+            if isinstance(fig, matplotlib.figure.Figure):
+                figures.append(fig)
+            original_close(fig)
+
+        scope['display'] = displays.append
+        saved_checkpoint = {'best_epoch': 1, 'training_history': [
+            {'epoch': 1, 'epoch_seconds': 60.}, {'epoch': 2, 'epoch_seconds': 120.},
+        ]}
+        with (patch.object(plt, 'close', side_effect=capture_figure),
+              patch('src.experiments.inference._load_torch_checkpoint', return_value=saved_checkpoint)):
             for cell in code_cells('visualize_results')[1:]:
                 exec(cell, scope)
         self.assertEqual(scope['RESULTS'] / 'models', models_dir)
-        self.assertEqual([len(fig.axes) for fig in figures], [2, 4, 4, 1, 2, 1])
+        self.assertTrue(any('25_5-4.las' in message for message in messages))
+        images = [item for item in displays if isinstance(item, scope['Image'])]
+        self.assertEqual(len(images), len(figures))
+        self.assertTrue(all(image.data.startswith(b'\x89PNG') for image in images))
+        self.assertEqual([len(fig.axes) for fig in figures], [2, 2, 4, 4, 1, 2, 1])
         self.assertAlmostEqual(figures[0].axes[0].containers[0].datavalues[0], 1.2)
-        self.assertEqual([line.get_label() for line in figures[3].axes[0].lines],
+        self.assertEqual([line.get_label() for line in figures[4].axes[0].lines],
                          ['SAITS', 'FlexLogNet', 'Conv-SAITS'])
         colors = ['#2ca02c', '#d62728', '#9467bd']
-        self.assertEqual([line.get_color() for line in figures[3].axes[0].lines], colors)
+        self.assertEqual([line.get_color() for line in figures[4].axes[0].lines], colors)
         self.assertEqual([matplotlib.colors.to_hex(bar.get_facecolor())
-                          for bar in figures[4].axes[0].patches], colors)
+                          for bar in figures[5].axes[0].patches], colors)
+        self.assertEqual([bar.get_width() for bar in figures[6].axes[0].patches], [1., 1., 1.])
         self.assertEqual({path.name for path in scope['FIG_DIR'].glob('*.png')}, {
             'test_rmse_mae_overall.png', 'test_rmse_by_log.png', 'test_mae_by_log.png',
             'learning_curves.png', 'convergence_checkpoints.png', 'model_runtime.png',
-            'convergence_elapsed_time.png',
+            'convergence_elapsed_time.png', 'model_comparison.png',
         })
+        tables_dir = scope['TABLE_DIR']
+        self.assertEqual({path.name for path in tables_dir.glob('*.csv')}, {
+            'experimental_environment.csv', 'model_comparison.csv',
+            'rmse_each_log.csv', 'computational_cost.csv',
+        })
+        self.assertEqual(sum(isinstance(item, pd.DataFrame) for item in displays), 4)
+        by_log = pd.read_csv(tables_dir / 'rmse_each_log.csv')
+        self.assertEqual(by_log.loc[1, 'GR (gAPI)'], 2.)
+        cost = pd.read_csv(tables_dir / 'computational_cost.csv')
+        self.assertEqual(cost['SAITS'].tolist(), [2., 6., 1.])
 
 
 if __name__ == '__main__':
