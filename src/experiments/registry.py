@@ -11,15 +11,18 @@ from src.models.saits import SAITS, SAITSConfig
 from src.models.conv_saits import ConvSAITS, ConvSAITSConfig
 from src.models.flexlognet import FlexLogNet, FlexLogNetConfig
 
-MODEL_CLASSES = {'locf': LOCF, 'linear_interpolation': LinearInterpolation,
-                 'xgboost': XGBoost, 'brits': BRITS, 'saits': SAITS,
-                 'conv_saits': ConvSAITS, 'flexlognet': FlexLogNet}
-CONFIG_CLASSES = {'locf': ModelConfig, 'linear_interpolation': ModelConfig,
-                  'xgboost': XGBoostConfig, 'brits': BRITSConfig, 'saits': SAITSConfig,
-                  'conv_saits': ConvSAITSConfig, 'flexlognet': FlexLogNetConfig}
-LABELS = {'locf': 'LOCF', 'linear_interpolation': 'Nội suy tuyến tính',
-          'xgboost': 'XGBoost', 'brits': 'BRITS', 'saits': 'SAITS',
-          'conv_saits': 'Conv-SAITS', 'flexlognet': 'FlexLogNet'}
+_MODELS = {
+    'locf': (LOCF, ModelConfig, 'LOCF'),
+    'linear_interpolation': (LinearInterpolation, ModelConfig, 'Nội suy tuyến tính'),
+    'xgboost': (XGBoost, XGBoostConfig, 'XGBoost'),
+    'brits': (BRITS, BRITSConfig, 'BRITS'),
+    'saits': (SAITS, SAITSConfig, 'SAITS'),
+    'conv_saits': (ConvSAITS, ConvSAITSConfig, 'Conv-SAITS'),
+    'flexlognet': (FlexLogNet, FlexLogNetConfig, 'FlexLogNet'),
+}
+MODEL_CLASSES = {name: model for name, (model, _, _) in _MODELS.items()}
+CONFIG_CLASSES = {name: config for name, (_, config, _) in _MODELS.items()}
+LABELS = {name: label for name, (_, _, label) in _MODELS.items()}
 
 
 def check_device(device):

@@ -5,7 +5,7 @@ import gc
 import logging
 from pathlib import Path
 from statistics import fmean
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 
 import joblib
 import pandas as pd
@@ -13,7 +13,7 @@ import torch
 
 from src.models._training import synchronized_time
 from src.preprocessing.pipeline import MISSING_SCENARIOS
-from .data import load_and_check_data
+from .data import load_data_by_seed
 from .evaluation import evaluate_details, format_test_comparison, summarize, summarize_test_models
 from .inference import restore_run
 from .registry import MODEL_CLASSES, LABELS, make_config
@@ -23,7 +23,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _save_checkpoint(model, folder):
-    """Training-free baselines store config, XGBoost stores trees, neural models store weights."""
+    folder.mkdir(parents=True, exist_ok=True)
     config = asdict(model.config)
     if not model.requires_training:
         artifact = folder / 'config.json'
@@ -39,6 +39,25 @@ def _save_checkpoint(model, folder):
             'training_history': model.backend.training_history,
         }, artifact)
     return artifact
+
+
+def _fit_model(model, data):
+    if not model.requires_training:
+        return None
+    scenarios = data['val']
+    if model.name == 'xgboost':
+        validation = scenarios['Block-20']
+    else:
+        validation = {**next(iter(scenarios.values())), 'validation_scenarios': scenarios}
+    started = synchronized_time(model.config.device)
+    model.fit(data['train'], validation)
+    return synchronized_time(model.config.device) - started
+
+
+def _release_model_memory():
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def _history_rows(model):
@@ -68,8 +87,7 @@ def _save_results(output_dir, manifest, metrics, history):
     pd.DataFrame(metrics).to_csv(output_dir / 'metrics_by_seed.csv', index=False)
     history_columns = None if history else ['model', 'seed', 'epoch', 'loss']
     pd.DataFrame(history, columns=history_columns).to_csv(output_dir / 'training_history.csv', index=False)
-    summary = summarize(metrics)
-    summary.to_csv(output_dir / 'summary.csv', index=False)
+    summarize(metrics).to_csv(output_dir / 'summary.csv', index=False)
 
 
 def _inference_ms_per_window(model, datasets):
@@ -87,8 +105,23 @@ def _inference_ms_per_window(model, datasets):
     return fmean(samples)
 
 
-def _save_visualization_results(output_dir, metrics, runs, history, scenarios, curve_seed):
-    summary = format_test_comparison(summarize_test_models(metrics, runs), scenarios)
+def _write_report_tables(output_dir, tables):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_dir) as staging:
+        staging_dir = Path(staging)
+        for filename, table in tables.items():
+            table.to_csv(staging_dir / filename, index=False, encoding='utf-8-sig')
+        for filename in tables:
+            (staging_dir / filename).replace(output_dir / filename)
+
+
+def _save_test_report(output_dir, metrics, runs, history, scenarios, curve_seed, *, visualization):
+    comparison = format_test_comparison(summarize_test_models(metrics, runs), scenarios)
+    if not visualization:
+        filename = 'test_model_comparison.csv'
+        _write_report_tables(output_dir, {filename: comparison})
+        return output_dir / filename
+
     details = pd.DataFrame(metrics).query("level == 'log' and units == 'original'")
     logs = details.rename(columns={'group': 'log'}).reindex(columns=[
         'model', 'label', 'seed', 'scenario', 'log', 'count', 'rmse', 'mae',
@@ -105,33 +138,22 @@ def _save_visualization_results(output_dir, metrics, runs, history, scenarios, c
     runtime = pd.DataFrame(runs).reindex(columns=['model', *runtime_columns])
     runtime[runtime_columns] = runtime[runtime_columns].astype(float)
     runtime = runtime.groupby('model', sort=False)[runtime_columns].mean().reset_index()
-    tables = {'summary.csv': summary, 'test_metrics_by_log.csv': logs,
-              'learning_curves.csv': curves, 'runtime_summary.csv': runtime}
-    output_dir.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output_dir) as staging:
-        for filename, table in tables.items():
-            table.to_csv(Path(staging) / filename, index=False, encoding='utf-8-sig')
-        for filename in tables:
-            (Path(staging) / filename).replace(output_dir / filename)
+    _write_report_tables(output_dir, {
+        'summary.csv': comparison,
+        'test_metrics_by_log.csv': logs,
+        'learning_curves.csv': curves,
+        'runtime_summary.csv': runtime,
+    })
     return output_dir
 
 
 def run_experiment(args, project_root, settings, *, save_outputs=True, summary_only=False,
                    return_history=False, visualization_only=False, save_checkpoints=False):
-    """Run fixed settings, selecting model weights on validation before scoring test.
+    """Select weights on validation and return the output path.
 
-    Paths and device come directly from the notebook. With evaluate_test=False,
-    test data is never opened. Training-free baselines are evaluated for each seed's masks.
-    Results use args.output_dir directly; reruns overwrite files at stable paths.
-    With save_outputs=False, validation metrics are returned as a DataFrame and
-    no files are written. This mode is for tuning and forbids test evaluation.
-    In tuning mode, return_history=True returns (validation metrics, training history).
-    With summary_only=True, each fitted model is scored in memory and the only
-    output is the test comparison CSV. The return value is the CSV path.
-    With visualization_only=True, evaluate in memory and write the four report CSVs.
-    Set save_checkpoints=True to also save the fitted models in visualization mode.
-    Test runs save test evaluation metrics only; validation still selects the
-    checkpoint and remains in the per-epoch training history.
+    Tuning (save_outputs=False) returns validation metrics and optional history.
+    Summary mode writes one test CSV. Visualization mode writes four report CSVs
+    and optionally checkpoints.
     """
     if not save_outputs and args.evaluate_test:
         raise ValueError('In-memory tuning must not evaluate test data.')
@@ -145,6 +167,9 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     if report_only and not args.evaluate_test:
         raise ValueError('The test comparison requires test evaluation.')
     save_artifacts = save_outputs and not report_only
+    write_checkpoints = save_artifacts or save_checkpoints
+    evaluation_split = 'test' if args.evaluate_test else 'val'
+    evaluate_checkpoints = args.evaluate_test and save_artifacts
     names, seeds = tuple(args.models), tuple(args.seeds)
     if not names or len(set(names)) != len(names) or set(names) - MODEL_CLASSES.keys():
         raise ValueError('Select unique supported model names.')
@@ -158,11 +183,10 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     output_dir = Path(args.output_dir).resolve()
     if save_artifacts:
         output_dir.mkdir(parents=True, exist_ok=True)
-    run_id = output_dir.name
     manifest = {
-        'run_id': run_id, 'status': 'validating_data', 'models': names, 'seeds': seeds,
+        'run_id': output_dir.name, 'status': 'validating_data', 'models': names, 'seeds': seeds,
         'data_root': str(data_root.resolve()), 'evaluate_test': args.evaluate_test, 'runs': [],
-        'evaluation_splits': ['test'] if args.evaluate_test else ['val'],
+        'evaluation_splits': [evaluation_split],
         'selection': 'Mean validation RMSE across four scenarios; no seed selection.',
         'evaluation_masks': {
             'base_seeds': seeds, 'scenario_order': MISSING_SCENARIOS,
@@ -179,24 +203,16 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     logger.setLevel(logging.INFO)
     try:
         # 1. Read data and validate every configuration before training.
-        preprocessing, data, metadata, hashes = load_and_check_data(
-            data_root, args.evaluate_test, mask_seed=seeds[0],
+        preprocessing, data_by_seed, metadata, hashes = load_data_by_seed(
+            data_root, args.evaluate_test, seeds,
         )
-        data_by_seed = {seeds[0]: data}
-        for seed in seeds[1:]:
-            _, data_by_seed[seed], _, seed_hashes = load_and_check_data(
-                data_root, args.evaluate_test, mask_seed=seed,
-            )
-            if hashes != seed_hashes:
-                raise ValueError('Preprocessed data changed between mask generations.')
-        manifest.update(data_sha256=hashes)
-        if save_artifacts:
-            manifest['provenance'] = source_info(project_root)
+        manifest['data_sha256'] = hashes
         manifest['split_counts'] = {
             split: {'segments': len(frame), 'wells': frame['WELL'].nunique()}
             for split, frame in metadata.items()
         }
         if save_artifacts:
+            manifest['provenance'] = source_info(project_root)
             save_json(output_dir / 'preprocessing_parameters.json', preprocessing)
         common = {'seq_len': preprocessing['segment_length'], 'n_features': len(preprocessing['log_columns'])}
         for name in names:
@@ -210,20 +226,12 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                 data = data_by_seed[seed]
                 set_seed(seed)
                 folder = output_dir / name / f'seed_{seed}'
-                if save_artifacts or save_checkpoints:
-                    folder.mkdir(parents=True, exist_ok=True)
                 config = make_config(name, common, settings, seed, args, folder)
                 model = MODEL_CLASSES[name](config)
                 is_neural = model.requires_training and name != 'xgboost'
                 LOGGER.info('%s | seed=%d | %s', LABELS[name], seed, asdict(config))
-                fit_seconds = None
-                if model.requires_training:
-                    validation = {**next(iter(data['val'].values())), 'validation_scenarios': data['val']}
-                    monitor = data['val']['Block-20'] if name == 'xgboost' else validation
-                    started = synchronized_time(config.device)
-                    model.fit(data['train'], monitor)
-                    fit_seconds = synchronized_time(config.device) - started
-                artifact = _save_checkpoint(model, folder) if save_artifacts or save_checkpoints else None
+                fit_seconds = _fit_model(model, data)
+                artifact = _save_checkpoint(model, folder) if write_checkpoints else None
                 parameters = None if model.requires_training else 0
                 if is_neural:
                     parameters = sum(parameter.numel() for parameter in model.backend.network.parameters())
@@ -247,17 +255,16 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                         inference_ms_per_sample=_inference_ms_per_window(model, data['test']),
                     )
                 _save_results(result_dir, manifest, metrics, history)
-                if report_only or not args.evaluate_test:
-                    split = 'test' if report_only else 'val'
-                    metrics.extend(evaluate_details(model, data[split], preprocessing, name, seed, split))
+                if not evaluate_checkpoints:
+                    metrics.extend(evaluate_details(
+                        model, data[evaluation_split], preprocessing, name, seed, evaluation_split,
+                    ))
                     _save_results(result_dir, manifest, metrics, history)
                 del model
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                _release_model_memory()
 
         # 3. Evaluate frozen checkpoints on test; test never selects a model.
-        if args.evaluate_test and save_artifacts:
+        if evaluate_checkpoints:
             manifest['status'] = 'test_evaluation'
             _save_results(result_dir, manifest, metrics, history)
             for run in manifest['runs']:
@@ -269,27 +276,14 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                                                 run['model'], run['seed'], 'test'))
                 _save_results(result_dir, manifest, metrics, history)
                 del model
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                _release_model_memory()
         manifest['status'] = 'complete'
         _save_results(result_dir, manifest, metrics, history)
-        if visualization_only:
-            return _save_visualization_results(output_dir, metrics, manifest['runs'], history,
-                                               preprocessing['missing_scenarios'], curve_seed)
-        if summary_only:
-            summary = summarize_test_models(metrics, manifest['runs'])
-            comparison = format_test_comparison(summary, preprocessing['missing_scenarios'])
-            output_dir.mkdir(parents=True, exist_ok=True)
-            output = output_dir / 'test_model_comparison.csv'
-            with NamedTemporaryFile(dir=output_dir, suffix='.tmp', delete=False) as stream:
-                temporary = Path(stream.name)
-            try:
-                comparison.to_csv(temporary, index=False, encoding='utf-8-sig')
-                temporary.replace(output)
-            finally:
-                temporary.unlink(missing_ok=True)
-            return output
+        if report_only:
+            return _save_test_report(
+                output_dir, metrics, manifest['runs'], history,
+                preprocessing['missing_scenarios'], curve_seed, visualization=visualization_only,
+            )
     except Exception as error:
         # Keep completed checkpoints and the reason a partial run stopped.
         manifest.update(status='failed', error=f'{type(error).__name__}: {error}')
