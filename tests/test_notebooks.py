@@ -4,6 +4,7 @@ import argparse
 import ast
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -62,7 +63,7 @@ class NotebookTests(unittest.TestCase):
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), 'training_args', 'exec'), scope)
         args = scope['args']
         self.assertCountEqual(args.seeds, (912, 219, 129))
-        self.assertCountEqual(args.models, ('locf', 'xgboost', 'saits', 'conv_saits', 'flexlognet'))
+        self.assertCountEqual(args.models, ('linear_interpolation', 'xgboost', 'saits', 'conv_saits', 'flexlognet'))
         self.assertEqual(args.xgb_estimators, constants['MODEL_SETTINGS']['xgboost']['n_estimators'])
         for name in args.models:
             with self.subTest(model=name), patch('torch.cuda.is_available', return_value=True):
@@ -78,7 +79,7 @@ class NotebookTests(unittest.TestCase):
         with patch('src.experiments.runner.run_experiment', return_value=self.root) as run:
             scope = dict(run_experiment=run, PROJECT_ROOT=ROOT, MODEL_SETTINGS={'xgboost': {'n_estimators': 2}},
                          Namespace=argparse.Namespace, DATA_ROOT=self.root, OUTPUT_ROOT=self.root,
-                         DEVICE='cpu', MODELS=('locf',), SEEDS=(129,), NEURAL_EPOCHS=1,
+                         DEVICE='cpu', MODELS=('linear_interpolation',), SEEDS=(129,), NEURAL_EPOCHS=1,
                          NEURAL_PATIENCE=1)
             exec(compile(source, 'training_comparison', 'exec'), scope)
         run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'],
@@ -135,7 +136,7 @@ class NotebookTests(unittest.TestCase):
 
         scope = dict(Namespace=argparse.Namespace, pd=pd, np=np, json=json,
                      GRIDS={'xgboost': grid, 'saits': grid},
-                     FIXED_SETTINGS={'locf': {}, 'xgboost': {}, 'saits': {'batch_size': 32}},
+                     FIXED_SETTINGS={'linear_interpolation': {}, 'xgboost': {}, 'saits': {'batch_size': 32}},
                      TRAINING_ARGS={}, SEEDS=(129,), run_experiment=tune,
                      validation_score=lambda score, name: (score, np.nan),
                      save_json=lambda path, data: path.write_text(json.dumps(data)),
@@ -159,31 +160,20 @@ class NotebookTests(unittest.TestCase):
         models_dir = self.root / 'results' / 'models'
         models_dir.mkdir(parents=True)
         pd.DataFrame([
-            {'Mô hình': 'LOCF', 'Kịch bản': 'Single', 'RMSE': '1.2', 'MAE': '0.5'},
+            {'Mô hình': 'Nội suy tuyến tính', 'Kịch bản': 'Single', 'RMSE': '1.2', 'MAE': '0.5'},
+            {'Mô hình': 'LOCF', 'Kịch bản': 'Single', 'RMSE': '1.1', 'MAE': '0.4'},
             {'Mô hình': 'SAITS', 'Kịch bản': 'Single', 'RMSE': '0.2 ± 0.03', 'MAE': '0.1 ± 0.02'},
         ]).to_csv(models_dir / 'summary.csv', index=False)
         pd.DataFrame([
-            dict(label='SAITS', scenario='Single', log='GR', seed=129, rmse=2., mae=1.),
-            dict(label='SAITS', scenario='Single', log='RHOB', seed=129, rmse=4., mae=2.),
-            dict(label='SAITS', scenario='Single', log='GR', seed=219, rmse=2., mae=1.),
+            dict(label='Nội suy tuyến tính', scenario='Single', log='GR', seed=129, rmse=3.),
+            dict(label='SAITS', scenario='Single', log='GR', seed=129, rmse=2.),
+            dict(label='SAITS', scenario='Single', log='RHOB', seed=129, rmse=4.),
+            dict(label='SAITS', scenario='Single', log='GR', seed=219, rmse=2.),
         ]).to_csv(models_dir / 'test_metrics_by_log.csv', index=False)
-        pd.DataFrame([
-            dict(label=name, seed=129, step_type='epoch', step=1, validation_rmse=.3)
-            for name in ('SAITS', 'FlexLogNet', 'Conv-SAITS', 'XGBoost')
-        ]).to_csv(models_dir / 'learning_curves.csv', index=False)
-        pd.DataFrame([
-            dict(model=name, fit_seconds=120, train_s_per_epoch=6., inference_ms_per_sample=1.)
-            for name in ('saits', 'flexlognet', 'conv_saits', 'xgboost')
-        ]).to_csv(models_dir / 'runtime_summary.csv', index=False)
-        for name in ('saits', 'flexlognet', 'conv_saits'):
-            checkpoint = models_dir / name / 'seed_129' / 'model.pt'
-            checkpoint.parent.mkdir(parents=True)
-            checkpoint.touch()
-
-        figures, displays, messages = [], [], []
-        scope = {'print': messages.append}
-        with patch.object(Path, 'cwd', return_value=self.root / 'notebook'):
-            exec(code_cell('visualize_results', 'def read_result'), scope)
+        figures, displays, scope = [], [], {}
+        with (patch.object(Path, 'cwd', return_value=self.root / 'notebook'),
+              patch.object(sys, 'path', sys.path.copy())):
+            exec(code_cell('visualize_results', 'def save_figure'), scope)
         original_close = plt.close
 
         def capture_figure(fig):
@@ -192,42 +182,27 @@ class NotebookTests(unittest.TestCase):
             original_close(fig)
 
         scope['display'] = displays.append
-        saved_checkpoint = {'best_epoch': 1, 'training_history': [
-            {'epoch': 1, 'epoch_seconds': 60.}, {'epoch': 2, 'epoch_seconds': 120.},
-        ]}
-        with (patch.object(plt, 'close', side_effect=capture_figure),
-              patch('src.experiments.inference._load_torch_checkpoint', return_value=saved_checkpoint)):
-            for cell in code_cells('visualize_results')[1:]:
-                exec(cell, scope)
-        self.assertEqual(scope['RESULTS'] / 'models', models_dir)
-        self.assertTrue(any('25_5-4.las' in message for message in messages))
-        images = [item for item in displays if isinstance(item, scope['Image'])]
-        self.assertEqual(len(images), len(figures))
-        self.assertTrue(all(image.data.startswith(b'\x89PNG') for image in images))
-        self.assertEqual([len(fig.axes) for fig in figures], [2, 2, 4, 4, 1, 2, 1])
-        self.assertAlmostEqual(figures[0].axes[0].containers[0].datavalues[0], 1.2)
-        self.assertEqual([line.get_label() for line in figures[4].axes[0].lines],
-                         ['SAITS', 'FlexLogNet', 'Conv-SAITS'])
-        colors = ['#2ca02c', '#d62728', '#9467bd']
-        self.assertEqual([line.get_color() for line in figures[4].axes[0].lines], colors)
-        self.assertEqual([matplotlib.colors.to_hex(bar.get_facecolor())
-                          for bar in figures[5].axes[0].patches], colors)
-        self.assertEqual([bar.get_width() for bar in figures[6].axes[0].patches], [1., 1., 1.])
+        with patch.object(plt, 'close', side_effect=capture_figure):
+            for marker in ("MODELS / 'summary.csv'", "MODELS / 'test_metrics_by_log.csv'"):
+                exec(code_cell('visualize_results', marker), scope)
+        self.assertEqual(scope['MODELS'], models_dir)
+        self.assertEqual(len(displays), len(figures))
+        self.assertTrue(all(isinstance(image, scope['Image']) and image.data.startswith(b'\x89PNG')
+                            for image in displays))
+        self.assertEqual([len(fig.axes) for fig in figures], [2, 4])
+        self.assertAlmostEqual(figures[0].axes[0].patches[0].get_height(), 1.2)
+        self.assertAlmostEqual(figures[1].axes[0].patches[0].get_height(), 3.)
+        self.assertEqual([label.get_text() for label in figures[0].legends[0].get_texts()],
+                         ['Nội suy tuyến tính', 'SAITS'])
+        self.assertTrue(any(getattr(container, 'has_yerr', False)
+                            for container in figures[0].axes[0].containers))
+        self.assertTrue(all(axis.get_ylabel() == 'RMSE' for axis in figures[1].axes))
+        self.assertEqual(figures[0].axes[0].patches[0].get_facecolor(),
+                         figures[1].axes[0].patches[0].get_facecolor())
         self.assertEqual({path.name for path in scope['FIG_DIR'].glob('*.png')}, {
-            'test_rmse_mae_overall.png', 'test_rmse_by_log.png', 'test_mae_by_log.png',
-            'learning_curves.png', 'convergence_checkpoints.png', 'model_runtime.png',
-            'convergence_elapsed_time.png', 'model_comparison.png',
+            'test_rmse_mae_overall.png', 'test_rmse_by_log.png',
         })
-        tables_dir = scope['TABLE_DIR']
-        self.assertEqual({path.name for path in tables_dir.glob('*.csv')}, {
-            'experimental_environment.csv', 'model_comparison.csv',
-            'rmse_each_log.csv', 'computational_cost.csv',
-        })
-        self.assertEqual(sum(isinstance(item, pd.DataFrame) for item in displays), 4)
-        by_log = pd.read_csv(tables_dir / 'rmse_each_log.csv')
-        self.assertEqual(by_log.loc[1, 'GR (gAPI)'], 2.)
-        cost = pd.read_csv(tables_dir / 'computational_cost.csv')
-        self.assertEqual(cost['SAITS'].tolist(), [2., 6., 1.])
+        self.assertFalse((scope['FIG_DIR'] / 'tables').exists())
 
 
 if __name__ == '__main__':

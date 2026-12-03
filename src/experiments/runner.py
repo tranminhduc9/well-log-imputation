@@ -23,9 +23,9 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _save_checkpoint(model, folder):
-    """LOCF stores config, XGBoost stores trees, neural models store weights."""
+    """Training-free baselines store config, XGBoost stores trees, neural models store weights."""
     config = asdict(model.config)
-    if model.name == 'locf':
+    if not model.requires_training:
         artifact = folder / 'config.json'
         save_json(artifact, config)
     elif model.name == 'xgboost':
@@ -44,7 +44,7 @@ def _save_checkpoint(model, folder):
 def _history_rows(model):
     """One row per neural epoch or per boosting round/target log."""
     identity = {'model': model.name, 'seed': model.config.seed}
-    if model.name == 'locf':
+    if not model.requires_training:
         return []
     if model.name != 'xgboost':
         return [{**identity, **point} for point in model.backend.training_history]
@@ -121,7 +121,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     """Run fixed settings, selecting model weights on validation before scoring test.
 
     Paths and device come directly from the notebook. With evaluate_test=False,
-    test data is never opened. LOCF runs once because it has no learned weights.
+    test data is never opened. Training-free baselines are evaluated for each seed's masks.
     Results use args.output_dir directly; reruns overwrite files at stable paths.
     With save_outputs=False, validation metrics are returned as a DataFrame and
     no files are written. This mode is for tuning and forbids test evaluation.
@@ -214,26 +214,29 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                     folder.mkdir(parents=True, exist_ok=True)
                 config = make_config(name, common, settings, seed, args, folder)
                 model = MODEL_CLASSES[name](config)
+                is_neural = model.requires_training and name != 'xgboost'
                 LOGGER.info('%s | seed=%d | %s', LABELS[name], seed, asdict(config))
                 fit_seconds = None
-                if name != 'locf':
+                if model.requires_training:
                     validation = {**next(iter(data['val'].values())), 'validation_scenarios': data['val']}
                     monitor = data['val']['Block-20'] if name == 'xgboost' else validation
                     started = synchronized_time(config.device)
                     model.fit(data['train'], monitor)
                     fit_seconds = synchronized_time(config.device) - started
                 artifact = _save_checkpoint(model, folder) if save_artifacts or save_checkpoints else None
+                parameters = None if model.requires_training else 0
+                if is_neural:
+                    parameters = sum(parameter.numel() for parameter in model.backend.network.parameters())
                 manifest['runs'].append({
                     'model': name, 'label': LABELS[name], 'seed': seed, 'config': asdict(config),
                     'fit_seconds': fit_seconds, 'best_epoch': getattr(model.backend, 'best_epoch', None),
-                    'parameters': (sum(p.numel() for p in model.backend.network.parameters())
-                                   if name not in ('locf', 'xgboost') else (0 if name == 'locf' else None)),
+                    'parameters': parameters,
                     'artifact': str(artifact.relative_to(output_dir)) if artifact else None,
                     'sha256': sha256(artifact) if artifact else None,
                 })
                 if save_artifacts or return_history:
                     history.extend(_history_rows(model))
-                if visualization_only and name not in ('locf', 'xgboost'):
+                if visualization_only and is_neural:
                     epoch_rows = _history_rows(model)
                     if seed == curve_seed:
                         history.extend(epoch_rows)
@@ -258,8 +261,9 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
             manifest['status'] = 'test_evaluation'
             _save_results(result_dir, manifest, metrics, history)
             for run in manifest['runs']:
+                device = run['config']['device'] if MODEL_CLASSES[run['model']].requires_training else 'cpu'
                 model = restore_run({**run, 'artifact': str(output_dir / run['artifact'])},
-                                    device=run['config']['device'] if run['model'] != 'locf' else 'cpu',
+                                    device=device,
                                     batch_size=run['config']['batch_size'])
                 metrics.extend(evaluate_details(model, data_by_seed[run['seed']]['test'], preprocessing,
                                                 run['model'], run['seed'], 'test'))

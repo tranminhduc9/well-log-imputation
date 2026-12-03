@@ -50,8 +50,9 @@ def restore_run(entry, device="cpu", batch_size=32):
     if entry.get("sha256") and sha256(artifact) != entry["sha256"]:
         raise ValueError(f"Checkpoint hash mismatch: {artifact}")
     name = entry["model"]
+    model_class = MODEL_CLASSES[name]
     # These are locally produced/trusted checkpoints, including dataclass configs.
-    if name == "locf":
+    if not model_class.requires_training:
         saved = {"config": json.loads(artifact.read_text(encoding="utf-8"))}
     elif name == "xgboost":
         saved = _load_joblib_checkpoint(artifact)
@@ -62,12 +63,12 @@ def restore_run(entry, device="cpu", batch_size=32):
     if config["seed"] != int(entry["seed"]):
         raise ValueError("Manifest seed differs from checkpoint config")
     set_seed(int(entry["seed"]))
-    model = MODEL_CLASSES[name](CONFIG_CLASSES[name](**config))
+    model = model_class(CONFIG_CLASSES[name](**config))
     if name == "xgboost":
         model.backend.models = saved["models"]
         for regressor in model.backend.models:
             regressor.set_params(device=device)
-    elif name != "locf":
+    elif model.requires_training:
         model.backend.network.load_state_dict(saved["state_dict"], strict=True)
     model._is_fitted = True
     return model
