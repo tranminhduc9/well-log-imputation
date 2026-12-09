@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from base64 import b64decode
 import json
 from pathlib import Path
 import sys
@@ -49,6 +50,20 @@ class NotebookTests(unittest.TestCase):
             for index, source in enumerate(code_cells(path.stem)):
                 with self.subTest(notebook=path.name, cell=index):
                     compile(transformer.transform_cell(source), f'{path.name}:cell{index}', 'exec')
+
+    def test_saved_visualization_png_outputs_are_base64_strings(self):
+        path = ROOT / 'notebook' / 'visualize_results.ipynb'
+        notebook = json.loads(path.read_text(encoding='utf-8'))
+        sections = [''.join(cell['source']) for cell in notebook['cells']
+                    if cell['cell_type'] == 'markdown' and ''.join(cell['source']).startswith('## ')]
+        self.assertEqual(sections, ['## 1. EDA', '## 2. Kết quả'])
+        images = [output['data']['image/png'] for cell in notebook['cells']
+                  for output in cell.get('outputs', []) if 'image/png' in output.get('data', {})]
+        self.assertEqual(len(images), 7)
+        for image in images:
+            self.assertIsInstance(image, str)
+            self.assertTrue(b64decode(image, validate=True).startswith(b'\x89PNG\r\n\x1a\n'))
+        self.assertEqual(len(set(images)), len(images))
 
     def test_training_configurations_match_notebook_settings(self):
         tree = notebook_ast('train_models')
