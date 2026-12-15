@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 import torch
 
-from src.data.metrics import compute_imputation_metrics
+from src.experiments.evaluation import compute_imputation_metrics
 from src.models.base import AbstractModel, ModelConfig
 from src.models.losses import masked_imputation_mae
 
