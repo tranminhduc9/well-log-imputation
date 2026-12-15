@@ -114,8 +114,6 @@ class ArchitectureTests(unittest.TestCase):
                 self.assertGreaterEqual(model.backend.training_history[0]['epoch_seconds'], 0)
                 buffer = io.BytesIO()
                 saved = dict(config=asdict(model.config), state_dict=model.backend.network.state_dict())
-                # Store config as plain data, as done by the experiment runner.
-                saved['config']['output_dir'] = str(saved['config']['output_dir'])
                 torch.save(saved, buffer)
                 buffer.seek(0)
                 saved = torch.load(buffer, weights_only=True)

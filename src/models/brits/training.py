@@ -7,9 +7,9 @@ import torch
 from torch import nn
 from src.models.losses import masked_imputation_mae
 from src.models._training import (
-    EarlyStopping, training_loader, validation_metrics, predict_batches, synchronized_time,
+    EarlyStopping, training_loader, validation_metrics, impute_batches, synchronized_time,
 )
-from src.preprocessing.pipeline import BLOCK_LENGTHS, MISSING_SCENARIOS
+from src.preprocessing.pipeline import create_missing_mask
 from .network import BRITSNetwork
 
 LOGGER = logging.getLogger("src.models.brits")
@@ -32,31 +32,6 @@ class _BRITSBackend:
         self.training_history = []
         self.best_epoch = None
 
-    def _mixed_missing_mask(self, values, random_state):
-        """Sample one evaluation-style missingness scenario per segment."""
-
-        generator = np.random.default_rng(random_state)
-        segment_count, sequence_length, feature_count = values.shape
-        available_scenarios = [
-            scenario
-            for scenario in MISSING_SCENARIOS
-            if BLOCK_LENGTHS.get(scenario, 1) <= sequence_length
-        ]
-        scenarios = generator.choice(available_scenarios, size=segment_count)
-        hidden = np.zeros(values.shape, dtype=bool)
-        for segment, scenario in enumerate(scenarios):
-            feature = generator.integers(feature_count)
-            if scenario == "Single":
-                step = generator.integers(sequence_length)
-                hidden[segment, step, feature] = True
-            elif scenario in BLOCK_LENGTHS:
-                length = BLOCK_LENGTHS[scenario]
-                start = generator.integers(sequence_length - length + 1)
-                hidden[segment, start : start + length, feature] = True
-            else:
-                hidden[segment, :, feature] = True
-        return hidden
-
     def _training_masks(self, train_set, truth, epoch):
         finite_truth = np.isfinite(truth)
         input_observed = np.isfinite(np.asarray(train_set["X"])) & finite_truth
@@ -64,9 +39,7 @@ class _BRITSBackend:
         if predefined is not None:
             hidden = np.asarray(predefined, dtype=bool) & finite_truth
         elif self.config.masking_strategy == "mixed":
-            hidden = self._mixed_missing_mask(
-                truth, random_state=self.config.seed + epoch
-            )
+            hidden = create_missing_mask(truth, random_state=self.config.seed + epoch)
             hidden &= input_observed
         elif self.config.masking_strategy == "random":
             generator = np.random.default_rng(self.config.seed + epoch)
@@ -138,8 +111,7 @@ class _BRITSBackend:
             validation = self._validation_metrics(val_set) if val_set is not None else None
             validation_mse = None if validation is None else validation["mse"]
             validation_rmse = None if validation is None else validation["rmse"]
-            # GeoLink reports RMSE, so checkpoint selection uses the same
-            # metric by default. MSE remains available for PyPOTS parity.
+
             score = (
                 validation[self.config.validation_metric]
                 if validation is not None
@@ -189,22 +161,17 @@ class _BRITSBackend:
     def _validation_metrics(self, dataset):
         batch_size = self.config.validation_batch_size
 
-        def predict(inputs):
-            return predict_batches(self.network, self._predict_batch, inputs, batch_size)
+        def impute(inputs):
+            return impute_batches(self.network, self._impute_batch, inputs, batch_size)
 
         with torch.inference_mode():
-            return validation_metrics(dataset, predict, batch_size, "BRITS")
+            return validation_metrics(dataset, impute, batch_size, "BRITS")
 
-    def _validation_rmse(self, dataset):
-        """Retain the previous helper API for callers that only need RMSE."""
-
-        return self._validation_metrics(dataset)["rmse"]
-
-    def _predict_batch(self, values, depth=None):
+    def _impute_batch(self, values):
         batch = torch.from_numpy(values).to(self.device)
         observed = torch.isfinite(batch).float()
         imputation, _ = self.network(torch.nan_to_num(batch), observed, compute_loss=False)
         return imputation.cpu().numpy()
 
-    def predict(self, dataset):
-        return predict_batches(self.network, self._predict_batch, dataset, self.config.batch_size)
+    def impute(self, dataset):
+        return impute_batches(self.network, self._impute_batch, dataset, self.config.batch_size)

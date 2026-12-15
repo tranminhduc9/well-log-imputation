@@ -1,4 +1,4 @@
-"""Checkpoint loading: weights, observed values, fingerprints and portable paths."""
+"""Checkpoint loading: weights, observed values and portable paths."""
 
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from src.experiments.inference import restore_run, _load_joblib_checkpoint
-from src.experiments.utils import save_json, sha256
+from src.experiments.utils import save_json
 from src.models.base import ModelConfig
 from src.models.conv_saits import ConvSAITS, ConvSAITSConfig
 
@@ -33,7 +33,7 @@ class InferenceTests(unittest.TestCase):
         self.artifact = self.root / 'config.json'
         config = ModelConfig(seq_len=100, n_features=2, device='cpu', seed=129)
         save_json(self.artifact, asdict(config))
-        self.entry = dict(model='locf', seed=129, artifact=str(self.artifact), sha256=sha256(self.artifact))
+        self.entry = dict(model='locf', seed=129, artifact=str(self.artifact))
 
     def test_locf_restore_preserves_observed_points(self):
         model = restore_run(self.entry, device='cpu')
@@ -45,12 +45,9 @@ class InferenceTests(unittest.TestCase):
         self.assertTrue(np.isfinite(result).all())
         np.testing.assert_array_equal(result[~mask], inputs[~mask])
 
-    def test_changed_checkpoint_and_mismatched_seed_are_rejected(self):
+    def test_mismatched_seed_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'seed differs'):
             restore_run({**self.entry, 'seed': 219}, device='cpu')
-        self.artifact.write_bytes(self.artifact.read_bytes() + b' ')
-        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
-            restore_run(self.entry, device='cpu')
 
     def test_requested_cuda_is_not_silently_changed_to_cpu(self):
         with patch('torch.cuda.is_available', return_value=False):
@@ -65,7 +62,7 @@ class InferenceTests(unittest.TestCase):
         checkpoint = self.root / "best.pt"
         saved_config = {**asdict(config), "output_dir": ForeignPath()}
         torch.save(dict(config=saved_config, state_dict=model.backend.network.state_dict()), checkpoint)
-        entry = dict(model="conv_saits", seed=129, artifact=str(checkpoint), sha256=sha256(checkpoint))
+        entry = dict(model="conv_saits", seed=129, artifact=str(checkpoint))
         restored = restore_run(entry, "cpu", batch_size=1)
         values = self.values[:1].copy()
         values[:, :20, 0] = np.nan

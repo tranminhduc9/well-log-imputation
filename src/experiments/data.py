@@ -7,15 +7,6 @@ import numpy as np
 import pandas as pd
 
 from src.preprocessing.pipeline import MISSING_SCENARIOS, BLOCK_LENGTHS, create_fixed_scenario_masks
-from .utils import sha256
-
-
-def load_and_check_data(data_root, evaluate_test, *, mask_seed=None):
-    """Validate splits and use saved masks or generate fixed masks for a run seed."""
-    preprocessing, datasets, metadata, fingerprints = load_data_by_seed(
-        data_root, evaluate_test, (mask_seed,),
-    )
-    return preprocessing, datasets[mask_seed], metadata, fingerprints
 
 
 def load_data_by_seed(data_root, evaluate_test, seeds):
@@ -35,7 +26,7 @@ def load_data_by_seed(data_root, evaluate_test, seeds):
         if not np.isfinite([scaling["mean"], scaling["std"]]).all() or scaling["std"] <= 0:
             raise ValueError(f"Invalid normalization for {log}.")
     splits = ("train", "val", "test") if evaluate_test else ("train", "val")
-    metadata, files = {}, [parameter_path]
+    metadata = {}
     datasets = {seed: {} for seed in seeds}
     for split in splits:
         value_path, meta_path = root / split / "segments.npy", root / split / "metadata.csv"
@@ -61,7 +52,6 @@ def load_data_by_seed(data_root, evaluate_test, seeds):
                 raise ValueError(f"Invalid depth metadata in {split}.")
             fractions = np.linspace(0.0, 1.0, steps, dtype=np.float64)
             depth = (endpoints[:, :1] + (endpoints[:, 1:] - endpoints[:, :1]) * fractions).astype(np.float32)
-        files.extend([value_path, meta_path])
         depth_input = {"depth": depth} if depth is not None else {}
         for seed, seed_data in datasets.items():
             if split == "train":
@@ -73,10 +63,8 @@ def load_data_by_seed(data_root, evaluate_test, seeds):
                 if seed is None:
                     path = root / split / f"mask_{scenario.lower().replace('-', '_')}.npy"
                     masks[scenario] = np.load(path, allow_pickle=False)
-                    files.append(path)
                 split_data[scenario] = _masked_dataset(values, masks[scenario], depth_input, split, scenario)
-    fingerprints = {str(path.relative_to(root)): sha256(path) for path in files}
-    return preprocessing, datasets, metadata, fingerprints
+    return preprocessing, datasets, metadata
 
 
 def _masked_dataset(values, mask, depth_input, split, scenario):

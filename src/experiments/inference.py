@@ -8,8 +8,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import joblib
 import torch
 
-from .registry import CONFIG_CLASSES, MODEL_CLASSES, check_device
-from .utils import set_seed, sha256
+from .registry import MODEL_CLASSES, build_config, check_device
+from .utils import set_seed
 
 
 class _PortablePaths:
@@ -47,8 +47,6 @@ def _load_joblib_checkpoint(artifact):
 def restore_run(entry, device="cpu", batch_size=32):
     device = check_device(device)
     artifact = Path(entry["artifact"])
-    if entry.get("sha256") and sha256(artifact) != entry["sha256"]:
-        raise ValueError(f"Checkpoint hash mismatch: {artifact}")
     name = entry["model"]
     model_class = MODEL_CLASSES[name]
     # These are locally produced/trusted checkpoints, including dataclass configs.
@@ -58,12 +56,14 @@ def restore_run(entry, device="cpu", batch_size=32):
         saved = _load_joblib_checkpoint(artifact)
     else:
         saved = _load_torch_checkpoint(artifact)
-    config = {**saved["config"], "device": device, "batch_size": batch_size,
-              "output_dir": str(artifact.parent)}
+    config = {**saved["config"], "device": device, "batch_size": batch_size}
+    # Older checkpoints stored these with the model hyperparameters.
+    config.pop("output_dir", None)
+    config.pop("optimizer", None)
     if config["seed"] != int(entry["seed"]):
         raise ValueError("Manifest seed differs from checkpoint config")
     set_seed(int(entry["seed"]))
-    model = model_class(CONFIG_CLASSES[name](**config))
+    model = model_class(build_config(name, config))
     if name == "xgboost":
         model.backend.models = saved["models"]
         for regressor in model.backend.models:

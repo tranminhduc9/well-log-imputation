@@ -7,7 +7,7 @@ class _LinearInterpolationBackend:
     def fit(self, train_set, val_set=None) -> None:
         """Linear interpolation has no parameters to learn."""
 
-    def predict(self, dataset):
+    def impute(self, dataset):
         values = np.asarray(dataset["X"], dtype=float).copy()
         depth = dataset.get("depth")
         if depth is None:
@@ -29,7 +29,7 @@ class _LinearInterpolationBackend:
                 curve[gaps] = np.interp(positions[gaps], positions[observed], curve[observed])
             else:
                 curve[:] = 0.0
-        return {"imputation": values}
+        return values
 
 
 class LinearInterpolation(AbstractModel):

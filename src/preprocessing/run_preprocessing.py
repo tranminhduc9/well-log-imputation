@@ -18,7 +18,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.preprocessing.pipeline import run_pipeline_from_directory
+from src.preprocessing.pipeline import run_pipeline, save_processed_data
+from src.preprocessing.read_data import read_data_directory
 
 DEFAULT_RAW_DIRECTORY = PROJECT_ROOT / "data" / "raw"
 DEFAULT_PROCESSED_DIRECTORY = PROJECT_ROOT / "data" / "processed"
@@ -63,9 +64,8 @@ def main() -> None:
     input_directory = arguments.input_dir.resolve()
     output_directory = arguments.output_dir.resolve()
 
-    result = run_pipeline_from_directory(
-        directory_path=input_directory,
-        output_directory=output_directory,
+    result = run_pipeline(
+        read_data_directory(input_directory),
         train_ratio=arguments.train_ratio,
         validation_ratio=arguments.validation_ratio,
         test_ratio=arguments.test_ratio,
@@ -74,6 +74,7 @@ def main() -> None:
         segment_length=arguments.segment_length,
         random_state=arguments.random_state,
     )
+    save_processed_data(result, output_directory)
 
     print(f"Input directory:  {input_directory}")
     print(f"Output directory: {output_directory}")

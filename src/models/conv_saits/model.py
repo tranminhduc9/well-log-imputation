@@ -1,9 +1,7 @@
-"""Conv-SAITS adapter exposing the common fit/predict/impute interface."""
+"""Conv-SAITS adapter exposing the common fit/impute interface."""
 
 from src.models.base import AbstractModel
 from .config import ConvSAITSConfig
-from .conv_encoder import DecoupledFeatureEncoder
-from .network import ConvSAITSNetwork, DiagonallyMaskedAttentionLayer
 from .training import _ConvSAITSBackend
 
 
@@ -17,6 +15,3 @@ class ConvSAITS(AbstractModel):
 
     def _build_backend(self) -> _ConvSAITSBackend:
         return _ConvSAITSBackend(self.config)
-
-
-CONV_SAITS = ConvSAITS

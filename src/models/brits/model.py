@@ -1,4 +1,4 @@
-"""BRITS adapter exposing the common fit/predict/impute interface."""
+"""BRITS adapter exposing the common fit/impute interface."""
 
 from src.models.base import AbstractModel
 from .config import BRITSConfig

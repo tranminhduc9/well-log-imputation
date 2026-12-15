@@ -1,21 +1,17 @@
-"""Conv-SAITS training and inference, including optional research objectives."""
+"""Conv-SAITS training and inference."""
 
 import logging
 import math
 from typing import Any
 import numpy as np
 import torch
-from src.models.losses import (
-    masked_imputation_mae, masked_imputation_mse,
-    masked_reconstruction_mae as _masked_mae,
-)
+from src.models.losses import masked_imputation_mae, masked_reconstruction_mae
 from src.models._training import (
-    EarlyStopping, training_loader, validation_metrics, predict_batches, synchronized_time,
+    EarlyStopping, training_loader, validation_metrics, impute_batches, synchronized_time,
 )
 from src.preprocessing.pipeline import create_missing_mask
 from .config import ConvSAITSConfig
 from .network import ConvSAITSNetwork
-from .ablation import validation_objectives
 
 LOGGER = logging.getLogger("src.models.conv_saits.model")
 
@@ -54,7 +50,7 @@ class _ConvSAITSBackend:
         if not np.any(np.isfinite(truth) & np.isfinite(train_set["X"])):
             raise ValueError("Conv-SAITS training data has no observed values.")
 
-        optimizer = self._make_optimizer()
+        optimizer = torch.optim.Adam(self.network.parameters(), lr=self.config.learning_rate)
         stopping = EarlyStopping(self.config.patience, self.config.min_delta)
         self.training_history = []
         self.best_epoch = None
@@ -64,55 +60,26 @@ class _ConvSAITSBackend:
             observed, hidden = self._training_masks(train_set, truth, epoch)
             if not np.any(hidden):
                 raise ValueError("Conv-SAITS requires at least one known value for MIT training.")
-            depth = train_set.get("depth")
-            if self.config.depth_encoding:
-                if depth is None:
-                    raise ValueError("Training data needs depth when depth_encoding=True.")
-                depth = np.asarray(depth, dtype=np.float32)
-                if depth.shape != truth.shape[:2] or not np.isfinite(depth).all():
-                    raise ValueError("Training depth must be finite and aligned with X.")
-            else:
-                depth = np.zeros(truth.shape[:2], dtype=np.float32)
             loader = training_loader(
-                truth, observed, hidden, self.config.batch_size, depth=depth,
+                truth, observed, hidden, self.config.batch_size,
                 seed=self.config.seed + epoch if self.config.independent_shuffle else None,
             )
 
             self.network.train()
-            totals = dict.fromkeys(
-                ("loss", "ort_loss", "mit_loss", "mit_mse_loss", "mit_relative_loss"), 0.0
-            )
-            for batch_inputs, batch_truth, batch_observed, batch_hidden, batch_depth in loader:
-                batch_inputs, batch_truth, batch_observed, batch_hidden, batch_depth = (
-                    tensor.to(self.device) for tensor in
-                    (batch_inputs, batch_truth, batch_observed, batch_hidden, batch_depth)
+            totals = dict.fromkeys(("loss", "ort_loss", "mit_loss"), 0.0)
+            for batch in loader:
+                inputs, targets, observed_mask, hidden_mask = (
+                    tensor.to(self.device) for tensor in batch
                 )
-                _, first, second, combined, _ = self.network(batch_inputs, batch_observed, batch_depth)
+                _, first, second, combined, _ = self.network(inputs, observed_mask)
                 ort = sum(
-                    _masked_mae(part, batch_truth, batch_observed)
-                    for part in (first, second, combined)
+                    masked_reconstruction_mae(estimate, targets, observed_mask)
+                    for estimate in (first, second, combined)
                 ) / 3
                 mit = masked_imputation_mae(
-                    combined, batch_truth, batch_hidden, self.config.mit_reduction
+                    combined, targets, hidden_mask, self.config.mit_reduction,
                 )
                 loss = self.config.ort_weight * ort + self.config.mit_weight * mit
-                mit_mse = relative = combined.new_zeros(())
-                if self.config.mit_mse_weight:
-                    mit_mse = masked_imputation_mse(
-                        combined, batch_truth, batch_hidden, self.config.mit_reduction
-                    )
-                    loss = loss + self.config.mit_mse_weight * mit_mse
-                if self.config.mit_relative_weight:
-                    scales = batch_truth.new_tensor(self.config.physical_stds)
-                    means = batch_truth.new_tensor(self.config.physical_means)
-                    floors = batch_truth.new_tensor(self.config.relative_floors)
-                    physical_truth = batch_truth * scales + means
-                    denominator = physical_truth.abs().clamp_min(floors)
-                    relative_mask = batch_hidden
-                    relative_prediction = (combined - batch_truth) * scales / denominator
-                    relative = masked_imputation_mae(relative_prediction, torch.zeros_like(combined),
-                                                      relative_mask, self.config.mit_reduction)
-                    loss = loss + self.config.mit_relative_weight * relative
                 if not torch.isfinite(loss):
                     raise RuntimeError("Conv-SAITS training loss is non-finite.")
                 optimizer.zero_grad()
@@ -123,21 +90,18 @@ class _ConvSAITSBackend:
                         error_if_nonfinite=True,
                     )
                 optimizer.step()
-                for key, value in zip(totals, (loss, ort, mit, mit_mse, relative)):
+                for key, value in zip(totals, (loss, ort, mit)):
                     totals[key] += float(value.item())
 
             train_finished = synchronized_time(self.device)
             losses = {key: value / len(loader) for key, value in totals.items()}
             train_loss = losses["loss"]
-            validation_rmse, validation_mape = float("nan"), float("nan")
-            if val_set is None:
-                score = train_loss
-            elif self.config.validation_objective == "rmse_mape":
-                validation_rmse, validation_mape = self._validation_objectives(val_set)
-                score = max(validation_rmse / self.config.reference_rmse,
-                            validation_mape / self.config.reference_mape)
-            else:
-                score = validation_rmse = self._validation_rmse(val_set)
+            validation_rmse = float("nan")
+            score = train_loss
+            if val_set is not None:
+                score = validation_rmse = validation_metrics(
+                    val_set, self.impute, self.config.batch_size, "Conv-SAITS"
+                )["rmse"]
             if not math.isfinite(score):
                 raise RuntimeError(
                     "Conv-SAITS produced a non-finite selection score at "
@@ -152,8 +116,6 @@ class _ConvSAITSBackend:
                     "epoch": epoch + 1,
                     **losses,
                     "validation_rmse": validation_rmse,
-                    **({"validation_mape": validation_mape}
-                       if self.config.validation_objective == "rmse_mape" else {}),
                     "validation_score": score,
                 }
             )
@@ -168,39 +130,12 @@ class _ConvSAITSBackend:
                 break
         stopping.restore(self.network)
 
-    def _make_optimizer(self) -> torch.optim.Optimizer:
-        configured = self.config.optimizer
-        if configured is None:
-            return torch.optim.Adam(self.network.parameters(), lr=self.config.learning_rate)
-        if isinstance(configured, torch.optim.Optimizer):
-            return configured
-        if callable(configured):
-            return configured(self.network.parameters(), lr=self.config.learning_rate)
-        raise TypeError("optimizer must be an optimizer instance, callable, or None.")
-
-    def _validation_rmse(self, dataset):
-        return validation_metrics(dataset, self.predict, self.config.batch_size, "Conv-SAITS")["rmse"]
-
-    def _validation_objectives(self, dataset):
-        return validation_objectives(self.config, self.predict, dataset)
-
-    def _predict_batch(self, values: np.ndarray, depth: np.ndarray | None = None) -> np.ndarray:
+    def _impute_batch(self, values: np.ndarray) -> np.ndarray:
         batch = torch.as_tensor(values, dtype=torch.float32, device=self.device)
         observed = torch.isfinite(batch).float()
         clean = torch.nan_to_num(batch, nan=0.0, posinf=0.0, neginf=0.0)
-        batch_depth = None
-        if depth is not None:
-            batch_depth = torch.as_tensor(depth, dtype=torch.float32, device=self.device)
-        imputation, _, _, _, _ = self.network(clean, observed, batch_depth)
+        imputation, _, _, _, _ = self.network(clean, observed)
         return imputation.cpu().numpy()
 
-    def predict(self, dataset: dict[str, Any]) -> dict[str, np.ndarray]:
-        values = np.asarray(dataset["X"], dtype=np.float32)
-        depth = dataset.get("depth")
-        if self.config.depth_encoding:
-            if depth is None:
-                raise ValueError("Prediction data needs depth when depth_encoding=True.")
-            depth = np.asarray(depth, dtype=np.float32)
-            if depth.shape != values.shape[:2] or not np.isfinite(depth).all():
-                raise ValueError("Prediction depth must be finite and aligned with X.")
-        return predict_batches(self.network, self._predict_batch, dataset, self.config.batch_size)
+    def impute(self, dataset: dict[str, Any]) -> np.ndarray:
+        return impute_batches(self.network, self._impute_batch, dataset, self.config.batch_size)

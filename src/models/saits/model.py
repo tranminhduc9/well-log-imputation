@@ -1,4 +1,4 @@
-"""SAITS adapter exposing the common fit/predict/impute interface."""
+"""SAITS adapter exposing the common fit/impute interface."""
 
 from src.models.base import AbstractModel
 from .config import SAITSConfig

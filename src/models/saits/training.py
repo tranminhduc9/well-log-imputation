@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from src.models.losses import masked_imputation_mae, masked_reconstruction_mae as _masked_mae
 from src.models._training import (
-    EarlyStopping, training_loader, validation_metrics, predict_batches, synchronized_time,
+    EarlyStopping, training_loader, validation_metrics, impute_batches, synchronized_time,
 )
 from src.preprocessing.pipeline import create_missing_mask
 from .config import SAITSConfig
@@ -78,7 +78,9 @@ class _SAITSBackend:
 
             train_finished = synchronized_time(self.device)
             train_loss = loss_total / len(loader)
-            score = self._validation_rmse(val_set) if val_set is not None else train_loss
+            score = train_loss
+            if val_set is not None:
+                score = validation_metrics(val_set, self.impute, self.config.batch_size, "SAITS")["rmse"]
             if not math.isfinite(score):
                 raise RuntimeError(f"SAITS produced a non-finite selection score at epoch {epoch + 1}.")
             validation_finished = synchronized_time(self.device)
@@ -101,10 +103,7 @@ class _SAITSBackend:
                 break
         stopping.restore(self.network)
 
-    def _validation_rmse(self, dataset):
-        return validation_metrics(dataset, self.predict, self.config.batch_size, "SAITS")["rmse"]
-
-    def _predict_batch(self, values: np.ndarray, depth=None) -> np.ndarray:
+    def _impute_batch(self, values: np.ndarray) -> np.ndarray:
         batch = torch.as_tensor(values, dtype=torch.float32, device=self.device)
         observed = torch.isfinite(batch).float()
         imputation, _, _, _ = self.network(
@@ -112,5 +111,5 @@ class _SAITSBackend:
         )
         return imputation.cpu().numpy()
 
-    def predict(self, dataset):
-        return predict_batches(self.network, self._predict_batch, dataset, self.config.batch_size)
+    def impute(self, dataset):
+        return impute_batches(self.network, self._impute_batch, dataset, self.config.batch_size)

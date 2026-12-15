@@ -17,7 +17,7 @@ from .data import load_data_by_seed
 from .evaluation import evaluate_details, format_test_comparison, summarize, summarize_test_models
 from .inference import restore_run
 from .registry import MODEL_CLASSES, LABELS, make_config
-from .utils import save_json, set_seed, sha256, source_info
+from .utils import runtime_versions, save_json, set_seed
 
 LOGGER = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ def _save_test_report(output_dir, metrics, runs, history, scenarios, curve_seed,
     return output_dir
 
 
-def run_experiment(args, project_root, settings, *, save_outputs=True, summary_only=False,
+def run_experiment(args, settings, *, save_outputs=True, summary_only=False,
                    return_history=False, visualization_only=False, save_checkpoints=False):
     """Select weights on validation and return the output path.
 
@@ -203,20 +203,19 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
     logger.setLevel(logging.INFO)
     try:
         # 1. Read data and validate every configuration before training.
-        preprocessing, data_by_seed, metadata, hashes = load_data_by_seed(
+        preprocessing, data_by_seed, metadata = load_data_by_seed(
             data_root, args.evaluate_test, seeds,
         )
-        manifest['data_sha256'] = hashes
         manifest['split_counts'] = {
             split: {'segments': len(frame), 'wells': frame['WELL'].nunique()}
             for split, frame in metadata.items()
         }
         if save_artifacts:
-            manifest['provenance'] = source_info(project_root)
+            manifest['provenance'] = runtime_versions()
             save_json(output_dir / 'preprocessing_parameters.json', preprocessing)
         common = {'seq_len': preprocessing['segment_length'], 'n_features': len(preprocessing['log_columns'])}
         for name in names:
-            make_config(name, common, settings, seeds[0], args, output_dir)
+            make_config(name, common, settings, seeds[0], args)
         manifest['status'] = 'training'
         _save_results(result_dir, manifest, metrics, history)
 
@@ -226,7 +225,7 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                 data = data_by_seed[seed]
                 set_seed(seed)
                 folder = output_dir / name / f'seed_{seed}'
-                config = make_config(name, common, settings, seed, args, folder)
+                config = make_config(name, common, settings, seed, args)
                 model = MODEL_CLASSES[name](config)
                 is_neural = model.requires_training and name != 'xgboost'
                 LOGGER.info('%s | seed=%d | %s', LABELS[name], seed, asdict(config))
@@ -240,7 +239,6 @@ def run_experiment(args, project_root, settings, *, save_outputs=True, summary_o
                     'fit_seconds': fit_seconds, 'best_epoch': getattr(model.backend, 'best_epoch', None),
                     'parameters': parameters,
                     'artifact': str(artifact.relative_to(output_dir)) if artifact else None,
-                    'sha256': sha256(artifact) if artifact else None,
                 })
                 if save_artifacts or return_history:
                     history.extend(_history_rows(model))

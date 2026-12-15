@@ -12,12 +12,10 @@ import pandas as pd
 import torch
 
 from src.experiments.runner import run_experiment
-from src.experiments.data import load_and_check_data
+from src.experiments.data import load_data_by_seed
 from src.experiments.evaluation import evaluate_details, summarize, summarize_test_models
 from src.preprocessing.pipeline import MISSING_SCENARIOS, BLOCK_LENGTHS
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def fixture(root):
@@ -59,10 +57,10 @@ class ProtocolTests(unittest.TestCase):
 
 
     def test_disjoint_wells_and_mask_topology(self):
-        load_and_check_data(self.data, True)
+        load_data_by_seed(self.data, True, (None,))
         pd.DataFrame({"WELL": ["train_1"] * 4}).to_csv(self.data / "val/metadata.csv", index=False)
         with self.assertRaisesRegex(ValueError, "Well leakage"):
-            load_and_check_data(self.data, True)
+            load_data_by_seed(self.data, True, (None,))
 
     def test_invalid_masks_fail_before_training(self):
         path = self.data / "val/mask_block_20.npy"
@@ -70,16 +68,17 @@ class ProtocolTests(unittest.TestCase):
         mask[0, 0, 0], mask[0, 30, 0] = False, True
         np.save(path, mask)
         with self.assertRaisesRegex(ValueError, "gap topology"):
-            load_and_check_data(self.data, True)
+            load_data_by_seed(self.data, True, (None,))
 
     def test_test_split_not_opened_when_disabled(self):
         np.save(self.data / "test/segments.npy", np.array([np.nan]))
-        _, data, _, hashes = load_and_check_data(self.data, False)
-        self.assertNotIn("test", data)
-        self.assertFalse(any(Path(name).parts[0] == "test" for name in hashes))
+        _, datasets, metadata = load_data_by_seed(self.data, False, (None,))
+        self.assertNotIn("test", datasets[None])
+        self.assertNotIn("test", metadata)
 
     def test_original_unit_metrics_and_no_target_exposure(self):
-        preprocessing, data, metadata, _ = load_and_check_data(self.data, True)
+        preprocessing, datasets, _ = load_data_by_seed(self.data, True, (None,))
+        data = datasets[None]
 
         class Predictor:
             def impute(self, payload):
@@ -131,7 +130,7 @@ class ProtocolTests(unittest.TestCase):
             return original_evaluate(*positional, **kwargs)
 
         with patch("src.experiments.runner.evaluate_details", side_effect=assert_phase):
-            output = run_experiment(args, PROJECT_ROOT, settings)
+            output = run_experiment(args, settings)
         self.assertEqual(output, args.output_dir.resolve())
         result_text = (output / "experiment_results.json").read_text()
         self.assertNotIn(": NaN", result_text)
@@ -140,10 +139,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(result["runs"]), 12)
         self.assertFalse(np.array_equal(masks_by_seed[129], masks_by_seed[219]))
         self.assertFalse(Path(str(output) + ".zip").exists())  # Notebooks create the final ZIP.
-        self.assertIn("src/experiments/runner.py", result["provenance"]["source_sha256"])
+        self.assertIn("torch", result["provenance"])
         for entry in result["runs"]:
             self.assertTrue((output / entry["artifact"]).is_file())
-            self.assertEqual(len(entry["sha256"]), 64)
         summary = pd.read_csv(output / "summary.csv")
         overall = summary["level"] == "overall"
         self.assertTrue((summary.loc[overall, "n_runs"] == 2).all())
@@ -165,7 +163,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(set(summary['level']), {'overall', 'log'})
 
         args.output_dir = self.root / 'comparison'
-        comparison_path = run_experiment(args, PROJECT_ROOT, settings, summary_only=True)
+        comparison_path = run_experiment(args, settings, summary_only=True)
         self.assertEqual(comparison_path, args.output_dir / 'test_model_comparison.csv')
         self.assertEqual(list(args.output_dir.rglob('*')), [comparison_path])
         comparison = pd.read_csv(comparison_path, keep_default_na=False, dtype=str)
@@ -186,7 +184,7 @@ class ProtocolTests(unittest.TestCase):
 
         args.models = ('locf', 'saits')
         args.output_dir = self.root / 'visualization'
-        report_dir = run_experiment(args, PROJECT_ROOT, settings, visualization_only=True)
+        report_dir = run_experiment(args, settings, visualization_only=True)
         self.assertEqual({file.name for file in report_dir.iterdir()}, {
             'summary.csv', 'test_metrics_by_log.csv', 'learning_curves.csv', 'runtime_summary.csv',
         })
@@ -208,7 +206,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertGreater(runtime.at['saits', 'fit_seconds'], 0)
         self.assertTrue(pd.isna(runtime.at['locf', 'inference_ms_per_sample']))
         args.output_dir = self.root / 'visualization_with_checkpoints'
-        report_dir = run_experiment(args, PROJECT_ROOT, settings, visualization_only=True,
+        report_dir = run_experiment(args, settings, visualization_only=True,
                                     save_checkpoints=True)
         self.assertEqual(
             {p.relative_to(report_dir).as_posix() for p in report_dir.rglob('*') if p.is_file()},
@@ -223,7 +221,7 @@ class ProtocolTests(unittest.TestCase):
 
         artifact_paths = [entry["artifact"] for entry in result["runs"] if entry["model"] == "locf"]
         args.models, args.evaluate_test = ("locf",), False
-        second = run_experiment(args, PROJECT_ROOT, settings)
+        second = run_experiment(args, settings)
         self.assertEqual(output, second)
         rerun = json.loads((second / "experiment_results.json").read_text())
         self.assertEqual(rerun["status"], "complete")
@@ -237,12 +235,12 @@ class ProtocolTests(unittest.TestCase):
         args = argparse.Namespace(models=("locf",), seeds=(129,),
                                   data_root=self.data, output_dir=self.root / "tuning",
                                   evaluate_test=False)
-        metrics = run_experiment(args, PROJECT_ROOT, {}, save_outputs=False)
+        metrics = run_experiment(args, {}, save_outputs=False)
         self.assertFalse(args.output_dir.exists())
         self.assertEqual(set(metrics["split"]), {"val"})
         self.assertEqual(set(metrics["scenario"]), set(MISSING_SCENARIOS))
         self.assertTrue(np.isfinite(metrics["rmse"]).all())
-        output = run_experiment(args, PROJECT_ROOT, {})
+        output = run_experiment(args, {})
         saved = pd.read_csv(output / "metrics_by_seed.csv")
         pd.testing.assert_frame_equal(metrics, saved, check_dtype=False)
         self.assertEqual({path.name for path in output.iterdir()}, {
@@ -254,13 +252,13 @@ class ProtocolTests(unittest.TestCase):
     def test_in_memory_tuning_rejects_test_evaluation(self):
         args = argparse.Namespace(evaluate_test=True)
         with self.assertRaisesRegex(ValueError, "must not evaluate test"):
-            run_experiment(args, PROJECT_ROOT, {}, save_outputs=False)
+            run_experiment(args, {}, save_outputs=False)
 
     def test_in_memory_tuning_returns_real_boosting_curves_without_writing_files(self):
         args = argparse.Namespace(models=('xgboost',), seeds=(129,), data_root=self.data,
                                   output_dir=self.root / 'tuning', evaluate_test=False,
                                   xgb_estimators=2)
-        scores, curves = run_experiment(args, PROJECT_ROOT, {'xgboost': {'n_jobs': 1}},
+        scores, curves = run_experiment(args, {'xgboost': {'n_jobs': 1}},
                                         save_outputs=False, return_history=True)
         self.assertFalse(args.output_dir.exists())
         self.assertEqual(set(scores['split']), {'val'})
@@ -299,7 +297,7 @@ class ProtocolTests(unittest.TestCase):
         with patch("src.experiments.runner.evaluate_details", side_effect=ValueError("Bad prediction")):
             with self.assertLogs("src.experiments.runner", level="ERROR"):
                 with self.assertRaisesRegex(ValueError, "Bad prediction"):
-                    run_experiment(args, PROJECT_ROOT, {})
+                    run_experiment(args, {})
         output = args.output_dir
         result = json.loads((output / "experiment_results.json").read_text())
         self.assertEqual(result["status"], "failed")

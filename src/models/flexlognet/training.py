@@ -7,13 +7,30 @@ import numpy as np
 import torch
 
 from src.models._training import (
-    EarlyStopping, training_loader, validation_metrics, predict_batches, synchronized_time,
+    EarlyStopping, training_loader, validation_metrics, impute_batches, synchronized_time,
 )
+from src.models.losses import masked_imputation_mse, masked_ssim_loss
 from src.preprocessing.pipeline import create_missing_mask
-from .losses import flexlognet_loss
-from .network import FlexLogNetNetwork
+from .network import FlexLogNetNetwork, log_statistics
 
 LOGGER = logging.getLogger("src.models.flexlognet")
+
+
+def flexlognet_loss(output, truth, observed, hidden, config):
+    known = (observed.bool() | hidden.bool()) & torch.isfinite(truth)
+    truth = torch.where(known, truth, 0.0)
+    target_mean, target_std = log_statistics(truth, known, config.epsilon)
+    location = torch.where(output["missing_logs"], target_mean, output["observed_mean"])
+    scale = torch.where(output["missing_logs"], target_std, output["observed_std"])
+    target = (truth - location) / scale
+    waveform = masked_imputation_mse(output["normalized"], target, hidden, reduction="segment")
+    if config.ssim_weight:
+        waveform = waveform + config.ssim_weight * masked_ssim_loss(output["normalized"], target, hidden)
+    supervised = output["missing_logs"].squeeze(1) & hidden.bool().any(1)
+    error = (config.mean_weight * (output["mean"] - target_mean.squeeze(1)).abs()
+             + (output["std"] - target_std.squeeze(1)).abs())
+    statistics = torch.where(supervised, error, 0.0).sum() / supervised.sum().clamp_min(1)
+    return waveform + config.statistics_weight * statistics
 
 
 class _FlexLogNetBackend:
@@ -65,7 +82,7 @@ class _FlexLogNetBackend:
                 total += loss.item()
             train_finished = synchronized_time(self.device)
             train_loss = total / len(loader)
-            score = (validation_metrics(val_set, self.predict, self.config.batch_size, "FlexLogNet")["rmse"]
+            score = (validation_metrics(val_set, self.impute, self.config.batch_size, "FlexLogNet")["rmse"]
                      if val_set is not None else train_loss)
             if not math.isfinite(score):
                 raise RuntimeError("FlexLogNet selection score is non-finite.")
@@ -84,9 +101,9 @@ class _FlexLogNetBackend:
                 break
         stopping.restore(self.network)
 
-    def _predict_batch(self, values, depth=None):
+    def _impute_batch(self, values):
         values = torch.as_tensor(values, dtype=torch.float32, device=self.device)
         return self.network(values, torch.isfinite(values))["imputation"].cpu().numpy()
 
-    def predict(self, dataset):
-        return predict_batches(self.network, self._predict_batch, dataset, self.config.batch_size)
+    def impute(self, dataset):
+        return impute_batches(self.network, self._impute_batch, dataset, self.config.batch_size)

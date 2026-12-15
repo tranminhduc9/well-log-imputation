@@ -127,7 +127,7 @@ class BRITSNetworkTests(unittest.TestCase):
             mask[:, :length, 0] = True
             scenarios[name] = dict(X=np.where(mask, np.nan, truth), X_intact=truth, indicating_mask=mask)
         dataset = dict(validation_scenarios=scenarios)
-        expected = validation_metrics(dataset, backend.predict, config.batch_size, "BRITS")
+        expected = validation_metrics(dataset, backend.impute, config.batch_size, "BRITS")
         actual = backend._validation_metrics(dataset)
         for name in ("mse", "rmse"):
             self.assertAlmostEqual(actual[name], expected[name], places=6)

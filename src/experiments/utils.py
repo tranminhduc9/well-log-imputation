@@ -1,6 +1,5 @@
-"""JSON files, fingerprints and reproducible random seeds."""
+"""JSON files, library versions and reproducible random seeds."""
 
-import hashlib
 import json
 import os
 import platform
@@ -34,14 +33,6 @@ def save_json(path, data):
     temporary.replace(path)
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def set_seed(seed):
     # Required before CUDA BLAS initialization for deterministic operations.
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -55,13 +46,8 @@ def set_seed(seed):
     torch.use_deterministic_algorithms(True)
 
 
-def source_info(project_root):
-    """Record code fingerprints and versions without copying the source tree."""
-    root = Path(project_root)
-    sources = [*root.joinpath('src').rglob('*.py'), root / 'requirements.txt',
-               *root.joinpath('notebook').glob('*.ipynb')]
+def runtime_versions():
     return {
-        'source_sha256': {path.relative_to(root).as_posix(): sha256(path) for path in sources},
         'python': platform.python_version(), 'numpy': np.__version__,
         'pandas': pd.__version__, 'torch': str(torch.__version__),
         'deterministic_algorithms': True,

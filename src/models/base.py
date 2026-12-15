@@ -5,18 +5,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 
-from src.data.metrics import compute_imputation_metrics
-from src.data.loader import DataLoader
-
-
 Dataset = Mapping[str, Any]
-DatasetInput = Dataset | np.ndarray | DataLoader
-Prediction = dict[str, np.ndarray]
+DatasetInput = Dataset | np.ndarray
 
 
 @dataclass(frozen=True)
@@ -31,8 +25,6 @@ class ModelConfig:
     learning_rate: float = 1e-3
     seed: int = 912
     device: str = "gpu"
-    output_dir: Path | str = Path("artifacts")
-    optimizer: Any = None
 
     def __post_init__(self) -> None:
         positive_settings = {
@@ -49,14 +41,12 @@ class ModelConfig:
                 "Model settings must be positive: " + ", ".join(invalid)
             )
 
-        object.__setattr__(self, "output_dir", Path(self.output_dir))
-
 
 class AbstractModel(ABC):
     """Common interface used by every well-log imputation model.
 
-    A dataset may be passed as a three-dimensional array, a mapping containing
-    ``"X"``, or a data loader exposing ``load()``. Evaluation datasets also
+    A dataset may be passed as a three-dimensional array or a mapping containing
+    ``"X"``. Evaluation datasets also
     contain ``"X_intact"`` (ground truth) and ``"indicating_mask"`` (the
     artificial gaps to score).
     """
@@ -84,7 +74,7 @@ class AbstractModel(ABC):
         train_set: DatasetInput,
         val_set: DatasetInput | None = None,
     ) -> AbstractModel:
-        """Train from arrays, mappings or loaders and return ``self``."""
+        """Train from arrays or mappings and return ``self``."""
 
         train_data = self._prepare_dataset(train_set)
         validation_data = (
@@ -95,71 +85,26 @@ class AbstractModel(ABC):
         self._is_fitted = True
         return self
 
-    def predict(
-        self,
-        data: DatasetInput,
-        mask: np.ndarray | None = None,
-    ) -> Prediction:
-        """Impute a dataset and return at least an ``imputation`` array.
-
-        ``mask=True`` marks values that should be hidden and reconstructed.
-        Passing an explicit mask is a convenient shortcut when ``data`` is a
-        raw array from the preprocessing pipeline.
-        """
-
-        if not self._is_fitted:
-            raise RuntimeError(f"Model '{self.name}' must be fitted first.")
-
-        dataset = self._prepare_dataset(data, mask)
-        raw_prediction = self._backend.predict(dataset)
-        prediction = (
-            {"imputation": np.asarray(raw_prediction)}
-            if not isinstance(raw_prediction, Mapping)
-            else {key: np.asarray(value) for key, value in raw_prediction.items()}
-        )
-        if "imputation" not in prediction:
-            raise TypeError(
-                f"Model '{self.name}' must return an array or a mapping "
-                "containing 'imputation'."
-            )
-
-        expected_shape = np.asarray(dataset["X"]).shape
-        if prediction["imputation"].shape != expected_shape:
-            raise ValueError(
-                "Imputation shape must match input shape: "
-                f"expected {expected_shape}, got {prediction['imputation'].shape}."
-            )
-        return prediction
-
     def impute(
         self,
         data: DatasetInput,
         mask: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Shortcut that returns only the imputed values."""
+        """Return the imputed array, treating ``mask=True`` as hidden."""
 
-        return self.predict(data, mask)["imputation"]
-
-    def evaluate(
-        self,
-        data: DatasetInput,
-        mask: np.ndarray | None = None,
-    ) -> dict[str, float | int]:
-        """Compute standard errors on artificially missing positions only."""
+        if not self._is_fitted:
+            raise RuntimeError(f"Model '{self.name}' must be fitted first.")
 
         dataset = self._prepare_dataset(data, mask)
-        if "X_intact" not in dataset or "indicating_mask" not in dataset:
-            raise ValueError(
-                "Evaluation requires X_intact and indicating_mask, or a raw "
-                "array together with mask."
-            )
+        imputation = self._backend.impute(dataset)
 
-        imputation = self.predict(dataset)["imputation"].astype(float, copy=False)
-        return compute_imputation_metrics(
-            truth=np.asarray(dataset["X_intact"]),
-            imputation=imputation,
-            indicating_mask=np.asarray(dataset["indicating_mask"]),
-        )
+        expected_shape = dataset["X"].shape
+        if imputation.shape != expected_shape:
+            raise ValueError(
+                "Imputation shape must match input shape: "
+                f"expected {expected_shape}, got {imputation.shape}."
+            )
+        return imputation
 
     def _prepare_dataset(
         self,
@@ -168,9 +113,7 @@ class AbstractModel(ABC):
     ) -> dict[str, Any]:
         """Normalize raw arrays and mappings to the shared dataset format."""
 
-        if isinstance(data, DataLoader):
-            dataset = data.load()
-        elif isinstance(data, Mapping):
+        if isinstance(data, Mapping):
             dataset = dict(data)
         else:
             dataset = {"X": data}

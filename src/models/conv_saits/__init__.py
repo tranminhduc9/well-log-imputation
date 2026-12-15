@@ -1,14 +1,7 @@
-"""Conv-SAITS architecture, configuration and optional research variants."""
+"""Conv-SAITS architecture and configuration."""
 
 from .config import ConvSAITSConfig
-from .model import (
-    DecoupledFeatureEncoder, DiagonallyMaskedAttentionLayer,
-    ConvSAITS, ConvSAITSNetwork, CONV_SAITS,
-)
-from .ablation import CrossLogAttention, ConditionalLogDecoder, gap_features
+from .model import ConvSAITS
+from .network import ConvSAITSNetwork
 
-__all__ = [
-    "ConvSAITS", "CONV_SAITS", "ConvSAITSConfig", "ConvSAITSNetwork",
-    "DecoupledFeatureEncoder", "DiagonallyMaskedAttentionLayer",
-    "CrossLogAttention", "ConditionalLogDecoder", "gap_features",
-]
+__all__ = ["ConvSAITS", "ConvSAITSConfig", "ConvSAITSNetwork"]

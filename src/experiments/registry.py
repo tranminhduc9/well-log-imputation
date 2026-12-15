@@ -1,5 +1,7 @@
 """Model names and configuration construction used by the experiment runner."""
 
+from dataclasses import fields
+
 import torch
 
 from src.models.base import ModelConfig
@@ -25,6 +27,15 @@ CONFIG_CLASSES = {name: config for name, (_, config, _) in _MODELS.items()}
 LABELS = {name: label for name, (_, _, label) in _MODELS.items()}
 
 
+def build_config(name, parameters):
+    config_class = CONFIG_CLASSES[name]
+    if name == "conv_saits":
+        # Saved Conv-SAITS settings can contain fields from earlier experiments.
+        names = {field.name for field in fields(config_class)}
+        parameters = {key: value for key, value in parameters.items() if key in names}
+    return config_class(**parameters)
+
+
 def check_device(device):
     """Use the requested device explicitly; fail if CUDA cannot run."""
     if device not in {'cpu', 'cuda'}:
@@ -34,12 +45,12 @@ def check_device(device):
     return device
 
 
-def make_config(name, common, settings, seed, args, artifact_dir):
-    parameters = {**common, **settings.get(name, {}), 'seed': seed, 'output_dir': artifact_dir}
+def make_config(name, common, settings, seed, args):
+    parameters = {**common, **settings.get(name, {}), 'seed': seed}
     device = check_device(getattr(args, 'device', 'cpu'))
     if name == 'xgboost':
         parameters.update(n_estimators=args.xgb_estimators, device=device)
     elif MODEL_CLASSES[name].requires_training:
         parameters.update(epochs=getattr(args, f'{name}_epochs'),
                           patience=getattr(args, f'{name}_patience'), device=device)
-    return CONFIG_CLASSES[name](**parameters)
+    return build_config(name, parameters)

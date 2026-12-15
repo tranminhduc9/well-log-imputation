@@ -8,7 +8,8 @@ from scipy.interpolate import interp1d
 import torch
 
 from src.models.flexlognet import FlexLogNet, FlexLogNetConfig, FlexLogNetNetwork
-from src.models.flexlognet.losses import flexlognet_loss, masked_ssim_loss
+from src.models.flexlognet.training import flexlognet_loss
+from src.models.losses import masked_ssim_loss
 from src.models.flexlognet.network import HeterogeneousAggregation, MultiscaleInput
 
 

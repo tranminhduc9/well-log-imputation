@@ -4,11 +4,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from .config import ConvSAITSConfig
-from .ablation import _ChannelLayerNorm
 
 
 class DecoupledFeatureEncoder(nn.Module):
-    """ModernTCN-style encoder from Equations (3)-(5).
+    """Encode each input log and mix latent channels across logs.
 
     Internally the tensor has shape ``(batch, variables, channels, time)``.
     Temporal depthwise convolution operates independently on every
@@ -21,7 +20,6 @@ class DecoupledFeatureEncoder(nn.Module):
         self.n_features = config.n_features
         self.channels = config.encoder_channels
         self.total_channels = self.n_features * self.channels
-        self.temporal_residual = config.temporal_residual
         total_channels = self.total_channels
 
         # A shared per-variable projection keeps variables decoupled at H0.
@@ -47,10 +45,7 @@ class DecoupledFeatureEncoder(nn.Module):
                 total_channels, total_channels, config.kernel_size,
                 padding=config.kernel_size // 2, groups=total_channels,
             )
-        self.temporal_norm = (
-            nn.BatchNorm1d(total_channels) if config.encoder_norm == "batch"
-            else _ChannelLayerNorm(total_channels)
-        )
+        self.temporal_norm = nn.BatchNorm1d(total_channels)
 
         def grouped_ffn(groups):
             width = total_channels * config.conv_expansion
@@ -81,8 +76,7 @@ class DecoupledFeatureEncoder(nn.Module):
             temporal = self.temporal_fusion(temporal)
         else:
             temporal = self.temporal(hidden)
-        temporal = self.temporal_norm(temporal)
-        hidden = hidden + temporal if self.temporal_residual else temporal
+        hidden = self.temporal_norm(temporal)
         hidden = hidden + F.gelu(self.channel_ffn(hidden))
 
         # ConvFFN2 needs channels ordered as (latent channel, variable) so each

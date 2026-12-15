@@ -59,7 +59,7 @@ class NotebookTests(unittest.TestCase):
         self.assertEqual(sections, ['## 1. EDA', '## 2. Kết quả'])
         images = [output['data']['image/png'] for cell in notebook['cells']
                   for output in cell.get('outputs', []) if 'image/png' in output.get('data', {})]
-        self.assertEqual(len(images), 7)
+        self.assertEqual(len(images), 8)
         for image in images:
             self.assertIsInstance(image, str)
             self.assertTrue(b64decode(image, validate=True).startswith(b'\x89PNG\r\n\x1a\n'))
@@ -83,7 +83,7 @@ class NotebookTests(unittest.TestCase):
         for name in args.models:
             with self.subTest(model=name), patch('torch.cuda.is_available', return_value=True):
                 config = make_config(name, {'seq_len': 256, 'n_features': 4},
-                                     constants['MODEL_SETTINGS'], args.seeds[0], args, self.root)
+                                     constants['MODEL_SETTINGS'], args.seeds[0], args)
                 self.assertEqual(config.seed, args.seeds[0])
                 if name in ('saits', 'flexlognet', 'conv_saits'):
                     self.assertEqual(config.epochs, constants['NEURAL_EPOCHS'])
@@ -92,12 +92,12 @@ class NotebookTests(unittest.TestCase):
     def test_training_notebook_requests_visualization_exports_and_checkpoints(self):
         source = code_cell('train_models', 'results_dir =')
         with patch('src.experiments.runner.run_experiment', return_value=self.root) as run:
-            scope = dict(run_experiment=run, PROJECT_ROOT=ROOT, MODEL_SETTINGS={'xgboost': {'n_estimators': 2}},
+            scope = dict(run_experiment=run, MODEL_SETTINGS={'xgboost': {'n_estimators': 2}},
                          Namespace=argparse.Namespace, DATA_ROOT=self.root, OUTPUT_ROOT=self.root,
                          DEVICE='cpu', MODELS=('linear_interpolation',), SEEDS=(129,), NEURAL_EPOCHS=1,
                          NEURAL_PATIENCE=1)
             exec(compile(source, 'training_comparison', 'exec'), scope)
-        run.assert_called_once_with(scope['args'], ROOT, scope['MODEL_SETTINGS'],
+        run.assert_called_once_with(scope['args'], scope['MODEL_SETTINGS'],
                                     visualization_only=True, save_checkpoints=True)
         self.assertEqual(scope['results_dir'], self.root)
 
@@ -137,7 +137,7 @@ class NotebookTests(unittest.TestCase):
         grid = [{'learning_rate': rate} for rate in (0.01, 0.02, 0.03, 0.04)]
         scores = {0.01: 0.4, 0.02: 0.2000002, 0.03: 0.2000001, 0.04: 0.2000002}
 
-        def tune(args, project_root, settings, *, save_outputs, return_history):
+        def tune(args, settings, *, save_outputs, return_history):
             self.assertFalse(save_outputs)
             self.assertTrue(return_history)
             model, = args.models
@@ -155,7 +155,7 @@ class NotebookTests(unittest.TestCase):
                      TRAINING_ARGS={}, SEEDS=(129,), run_experiment=tune,
                      validation_score=lambda score, name: (score, np.nan),
                      save_json=lambda path, data: path.write_text(json.dumps(data)),
-                     OUTPUT_DIR=self.root, PROJECT_ROOT=ROOT, display=lambda value: None)
+                     OUTPUT_DIR=self.root, display=lambda value: None)
         exec(code_cell('finetune_hyper', 'def export_top_curves'), scope)
         trials = pd.read_csv(self.root / 'search_trials.csv')
         self.assertEqual(list(trials), ['model', 'trial', 'validation_rmse_mean'])

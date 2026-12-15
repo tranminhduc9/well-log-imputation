@@ -29,16 +29,22 @@ class _XGBoostBackend:
 
     def fit(self, train_set, val_set=None) -> None:
         values = np.asarray(train_set["X"], dtype=float)
-        targets = values.reshape(-1, values.shape[-1])
+        log_count = values.shape[-1]
+        targets = values.reshape(-1, log_count)
+        validation_masks = None
+        if val_set is not None and {"X", "X_intact", "indicating_mask"} <= val_set.keys():
+            validation_values = np.asarray(val_set["X"], dtype=float)
+            validation_targets = np.asarray(val_set["X_intact"], dtype=float)
+            validation_masks = np.asarray(val_set["indicating_mask"], dtype=bool)
         self.models = []
         self.training_history = []
 
-        for target in range(values.shape[-1]):
+        for target in range(log_count):
             started = time.perf_counter()
             LOGGER.info(
                 "XGBoost log %d/%d started",
                 target + 1,
-                values.shape[-1],
+                log_count,
             )
             observed = np.isfinite(targets[:, target])
             if not np.any(observed):
@@ -61,25 +67,12 @@ class _XGBoostBackend:
             train_targets = targets[observed, target]
             evaluation_sets = [(train_features, train_targets)]
 
-            if val_set is not None and {
-                "X",
-                "X_intact",
-                "indicating_mask",
-            }.issubset(val_set):
-                validation_values = np.asarray(val_set["X"], dtype=float)
-                validation_targets = np.asarray(
-                    val_set["X_intact"], dtype=float
-                ).reshape(-1, values.shape[-1])
-                validation_mask = np.asarray(
-                    val_set["indicating_mask"], dtype=bool
-                )[..., target].reshape(-1)
-                if np.any(validation_mask):
-                    evaluation_sets.append(
-                        (
-                            self._features(validation_values, target)[validation_mask],
-                            validation_targets[validation_mask, target],
-                        )
-                    )
+            if validation_masks is not None:
+                mask = validation_masks[..., target].ravel()
+                if mask.any():
+                    features = self._features(validation_values, target)[mask]
+                    truth = validation_targets[..., target].ravel()[mask]
+                    evaluation_sets.append((features, truth))
 
             model.fit(
                 train_features,
@@ -101,11 +94,11 @@ class _XGBoostBackend:
             LOGGER.info(
                 "XGBoost log %d/%d finished in %.1f seconds",
                 target + 1,
-                values.shape[-1],
+                log_count,
                 time.perf_counter() - started,
             )
 
-    def predict(self, dataset):
+    def impute(self, dataset):
         values = np.asarray(dataset["X"], dtype=float)
         imputation = values.copy()
 
@@ -117,7 +110,7 @@ class _XGBoostBackend:
                     self._features(values, target)[missing]
                 )
 
-        return {"imputation": imputation}
+        return imputation
 
 
 class XGBoost(AbstractModel):

@@ -6,11 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit
 
-from .clean_data import (
-    SELECTED_LOGS,
-    fit_outlier_bounds,
-    remove_outliers as apply_outlier_bounds,
-)
+from .clean_data import SELECTED_LOGS
 
 
 def split_data(
@@ -58,31 +54,6 @@ def split_data(
     validation = remaining.iloc[validation_index].copy()
     test = remaining.iloc[test_index].copy()
     return train, validation, test
-
-
-def remove_outliers(
-    train_data: pd.DataFrame,
-    validation_data: pd.DataFrame,
-    test_data: pd.DataFrame,
-    log_columns: Sequence[str] = SELECTED_LOGS,
-    lower_quantile: float = 0.01,
-    upper_quantile: float = 0.99,
-) -> tuple[
-    pd.DataFrame,
-    pd.DataFrame,
-    pd.DataFrame,
-    dict[str, tuple[float, float]],
-]:
-    """Fit percentile bounds on train and apply them to every split."""
-    bounds = fit_outlier_bounds(
-        train_data, log_columns, lower_quantile, upper_quantile
-    )
-    return (
-        apply_outlier_bounds(train_data, bounds),
-        apply_outlier_bounds(validation_data, bounds),
-        apply_outlier_bounds(test_data, bounds),
-        bounds,
-    )
 
 
 def normalize_data(

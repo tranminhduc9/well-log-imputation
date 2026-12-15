@@ -9,7 +9,7 @@ class _LOCFBackend:
     def fit(self, train_set, val_set=None) -> None:
         """LOCF has no parameters to learn."""
 
-    def predict(self, dataset):
+    def impute(self, dataset):
         values = np.asarray(dataset["X"], dtype=float).copy()
 
         # Carry the previous value forward along the depth axis.
@@ -32,7 +32,7 @@ class _LOCFBackend:
 
         # A fully missing normalized log has no observation to carry.
         values = np.nan_to_num(values, nan=0.0)
-        return {"imputation": values}
+        return values
 
 
 class LOCF(AbstractModel):
