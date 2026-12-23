@@ -14,7 +14,6 @@ class XGBoostConfig(ModelConfig):
     subsample: float = 0.8
     colsample_bytree: float = 0.8
     n_jobs: int = -1
-    device: str = "cpu"
 
     def __post_init__(self) -> None:
         super().__post_init__()

@@ -19,7 +19,7 @@ LOGGER = logging.getLogger("src.models.conv_saits.model")
 class _ConvSAITSBackend:
     def __init__(self, config: ConvSAITSConfig) -> None:
         self.config = config
-        wants_gpu = config.device.lower() in {"gpu", "cuda"}
+        wants_gpu = config.device == "cuda"
         self.device = torch.device("cuda" if wants_gpu and torch.cuda.is_available() else "cpu")
         torch.manual_seed(config.seed)
         self.network = ConvSAITSNetwork(config).to(self.device)
@@ -66,7 +66,7 @@ class _ConvSAITSBackend:
             )
 
             self.network.train()
-            totals = dict.fromkeys(("loss", "ort_loss", "mit_loss"), 0.0)
+            total_loss = 0.0
             for batch in loader:
                 inputs, targets, observed_mask, hidden_mask = (
                     tensor.to(self.device) for tensor in batch
@@ -90,12 +90,10 @@ class _ConvSAITSBackend:
                         error_if_nonfinite=True,
                     )
                 optimizer.step()
-                for key, value in zip(totals, (loss, ort, mit)):
-                    totals[key] += float(value.item())
+                total_loss += loss.item()
 
             train_finished = synchronized_time(self.device)
-            losses = {key: value / len(loader) for key, value in totals.items()}
-            train_loss = losses["loss"]
+            train_loss = total_loss / len(loader)
             validation_rmse = float("nan")
             score = train_loss
             if val_set is not None:
@@ -114,7 +112,7 @@ class _ConvSAITSBackend:
                     "validation_seconds": validation_finished - train_finished,
                     "epoch_seconds": validation_finished - epoch_started,
                     "epoch": epoch + 1,
-                    **losses,
+                    "loss": train_loss,
                     "validation_rmse": validation_rmse,
                     "validation_score": score,
                 }

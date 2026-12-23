@@ -41,13 +41,14 @@ def _save_checkpoint(model, folder):
     return artifact
 
 
-def _fit_model(model, data):
+def _fit_model(model, data, *, evaluation_split):
     if not model.requires_training:
         return None
-    scenarios = data['val']
-    if model.name == 'xgboost':
-        validation = scenarios['Block-20']
-    else:
+    # During tuning evaluate_details scores XGBoost on validation after fit.
+    # Neural models still need validation during fit for early stopping.
+    validation = None
+    if model.name != 'xgboost' or evaluation_split != 'val':
+        scenarios = data['val']
         validation = {**next(iter(scenarios.values())), 'validation_scenarios': scenarios}
     started = synchronized_time(model.config.device)
     model.fit(data['train'], validation)
@@ -61,22 +62,10 @@ def _release_model_memory():
 
 
 def _history_rows(model):
-    """One row per neural epoch or per boosting round/target log."""
-    identity = {'model': model.name, 'seed': model.config.seed}
-    if not model.requires_training:
+    if not model.requires_training or model.name == 'xgboost':
         return []
-    if model.name != 'xgboost':
-        return [{**identity, **point} for point in model.backend.training_history]
-    rows = []
-    for curve in model.backend.training_history:
-        validation = curve['validation_rmse']
-        for iteration, train_rmse in enumerate(curve['train_rmse'], 1):
-            rows.append({
-                **identity, 'log_index': curve['log_index'], 'iteration': iteration,
-                'train_rmse': train_rmse,
-                'validation_rmse': validation[iteration - 1] if validation else None,
-            })
-    return rows
+    return [{'model': model.name, 'seed': model.config.seed, **point}
+            for point in model.backend.training_history]
 
 
 def _save_results(output_dir, manifest, metrics, history):
@@ -116,7 +105,7 @@ def _write_report_tables(output_dir, tables):
 
 
 def _save_test_report(output_dir, metrics, runs, history, scenarios, curve_seed, *, visualization):
-    comparison = format_test_comparison(summarize_test_models(metrics, runs), scenarios)
+    comparison = format_test_comparison(summarize_test_models(metrics), scenarios)
     if not visualization:
         filename = 'test_model_comparison.csv'
         _write_report_tables(output_dir, {filename: comparison})
@@ -124,18 +113,15 @@ def _save_test_report(output_dir, metrics, runs, history, scenarios, curve_seed,
 
     details = pd.DataFrame(metrics).query("level == 'log' and units == 'original'")
     logs = details.rename(columns={'group': 'log'}).reindex(columns=[
-        'model', 'label', 'seed', 'scenario', 'log', 'count', 'rmse', 'mae',
+        'model', 'label', 'seed', 'scenario', 'log', 'rmse', 'mae',
     ])
     curves = pd.DataFrame(history, columns=['model', 'seed', 'epoch', 'validation_rmse'])
-    curves = curves.rename(columns={'epoch': 'step'}).merge(
-        pd.DataFrame(runs)[['model', 'seed', 'label', 'best_epoch']], on=['model', 'seed'], how='left',
-    )
-    curves = curves.query('seed == @curve_seed').dropna(subset=['validation_rmse']).assign(
-        step_type='epoch', log='', selected=lambda frame: frame['step'].eq(frame['best_epoch']),
-    )[['model', 'label', 'seed', 'step_type', 'step', 'log', 'validation_rmse', 'selected']]
-    runtime_columns = ['best_epoch', 'fit_seconds', 'parameters', 'epochs_run', 'train_s_per_epoch',
-                       'inference_ms_per_sample']
-    runtime = pd.DataFrame(runs).reindex(columns=['model', *runtime_columns])
+    curves = curves.query('seed == @curve_seed').dropna(subset=['validation_rmse']).copy()
+    curves['label'] = curves['model'].map(LABELS)
+    curves = curves[['model', 'label', 'seed', 'epoch', 'validation_rmse']]
+    runtime_columns = ['fit_seconds', 'inference_ms_per_sample']
+    runtime = pd.DataFrame([run for run in runs if 'inference_ms_per_sample' in run],
+                           columns=['model', *runtime_columns])
     runtime[runtime_columns] = runtime[runtime_columns].astype(float)
     runtime = runtime.groupby('model', sort=False)[runtime_columns].mean().reset_index()
     _write_report_tables(output_dir, {
@@ -148,17 +134,15 @@ def _save_test_report(output_dir, metrics, runs, history, scenarios, curve_seed,
 
 
 def run_experiment(args, settings, *, save_outputs=True, summary_only=False,
-                   return_history=False, visualization_only=False, save_checkpoints=False):
+                   visualization_only=False, save_checkpoints=False):
     """Select weights on validation and return the output path.
 
-    Tuning (save_outputs=False) returns validation metrics and optional history.
+    Tuning (save_outputs=False) returns validation metrics.
     Summary mode writes one test CSV. Visualization mode writes four report CSVs
     and optionally checkpoints.
     """
     if not save_outputs and args.evaluate_test:
         raise ValueError('In-memory tuning must not evaluate test data.')
-    if return_history and (save_outputs or summary_only):
-        raise ValueError('Returning training history requires in-memory tuning.')
     if summary_only and visualization_only:
         raise ValueError('Choose one report format.')
     if save_checkpoints and (not save_outputs or not visualization_only):
@@ -229,28 +213,18 @@ def run_experiment(args, settings, *, save_outputs=True, summary_only=False,
                 model = MODEL_CLASSES[name](config)
                 is_neural = model.requires_training and name != 'xgboost'
                 LOGGER.info('%s | seed=%d | %s', LABELS[name], seed, asdict(config))
-                fit_seconds = _fit_model(model, data)
+                fit_seconds = _fit_model(model, data, evaluation_split=evaluation_split)
                 artifact = _save_checkpoint(model, folder) if write_checkpoints else None
-                parameters = None if model.requires_training else 0
-                if is_neural:
-                    parameters = sum(parameter.numel() for parameter in model.backend.network.parameters())
                 manifest['runs'].append({
                     'model': name, 'label': LABELS[name], 'seed': seed, 'config': asdict(config),
                     'fit_seconds': fit_seconds, 'best_epoch': getattr(model.backend, 'best_epoch', None),
-                    'parameters': parameters,
                     'artifact': str(artifact.relative_to(output_dir)) if artifact else None,
                 })
-                if save_artifacts or return_history:
+                if save_artifacts or (visualization_only and is_neural and seed == curve_seed):
                     history.extend(_history_rows(model))
                 if visualization_only and is_neural:
-                    epoch_rows = _history_rows(model)
-                    if seed == curve_seed:
-                        history.extend(epoch_rows)
-                    train_seconds = [point['train_seconds'] for point in epoch_rows if 'train_seconds' in point]
-                    manifest['runs'][-1].update(
-                        epochs_run=len(epoch_rows),
-                        train_s_per_epoch=fmean(train_seconds) if train_seconds else None,
-                        inference_ms_per_sample=_inference_ms_per_window(model, data['test']),
+                    manifest['runs'][-1]['inference_ms_per_sample'] = _inference_ms_per_window(
+                        model, data['test'],
                     )
                 _save_results(result_dir, manifest, metrics, history)
                 if not evaluate_checkpoints:
@@ -294,10 +268,4 @@ def run_experiment(args, settings, *, save_outputs=True, summary_only=False,
 
     if save_outputs:
         return output_dir
-    scores = pd.DataFrame(metrics)
-    if not return_history:
-        return scores
-    curves = pd.DataFrame(history)
-    if 'log_index' in curves:
-        curves['log'] = curves['log_index'].map(dict(enumerate(preprocessing['log_columns'])))
-    return scores, curves
+    return pd.DataFrame(metrics)

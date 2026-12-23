@@ -18,7 +18,7 @@ LOGGER = logging.getLogger("src.models.brits")
 class _BRITSBackend:
     def __init__(self, config):
         self.config = config
-        wants_gpu = config.device.lower() in {"gpu", "cuda"}
+        wants_gpu = config.device == "cuda"
         self.device = torch.device("cuda" if wants_gpu and torch.cuda.is_available() else "cpu")
         torch.manual_seed(config.seed)
         self.network = BRITSNetwork(

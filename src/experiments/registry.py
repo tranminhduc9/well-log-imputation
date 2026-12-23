@@ -30,7 +30,6 @@ LABELS = {name: label for name, (_, _, label) in _MODELS.items()}
 def build_config(name, parameters):
     config_class = CONFIG_CLASSES[name]
     if name == "conv_saits":
-        # Saved Conv-SAITS settings can contain fields from earlier experiments.
         names = {field.name for field in fields(config_class)}
         parameters = {key: value for key, value in parameters.items() if key in names}
     return config_class(**parameters)
@@ -47,10 +46,12 @@ def check_device(device):
 
 def make_config(name, common, settings, seed, args):
     parameters = {**common, **settings.get(name, {}), 'seed': seed}
+    if not MODEL_CLASSES[name].requires_training:
+        return build_config(name, {**parameters, 'device': 'cpu'})
     device = check_device(getattr(args, 'device', 'cpu'))
     if name == 'xgboost':
         parameters.update(n_estimators=args.xgb_estimators, device=device)
-    elif MODEL_CLASSES[name].requires_training:
+    else:
         parameters.update(epochs=getattr(args, f'{name}_epochs'),
                           patience=getattr(args, f'{name}_patience'), device=device)
     return build_config(name, parameters)

@@ -24,9 +24,11 @@ class ModelConfig:
     patience: int = 10
     learning_rate: float = 1e-3
     seed: int = 912
-    device: str = "gpu"
+    device: str = "cpu"
 
     def __post_init__(self) -> None:
+        if self.device not in {"cpu", "cuda"}:
+            raise ValueError("device must be cpu or cuda")
         positive_settings = {
             "seq_len": self.seq_len,
             "n_features": self.n_features,

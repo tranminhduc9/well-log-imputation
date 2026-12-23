@@ -24,7 +24,6 @@ class _CheckpointUnpickler(_PortablePaths, pickle.Unpickler):
 
 
 def _load_torch_checkpoint(artifact):
-    # Kaggle serializes config.output_dir as PosixPath; Windows cannot instantiate it.
     portable_pickle = types.ModuleType("portable_checkpoint_pickle")
     portable_pickle.__dict__.update({key: getattr(pickle, key) for key in dir(pickle)
                                     if not key.startswith("__")})
@@ -36,7 +35,6 @@ def _load_joblib_checkpoint(artifact):
     try:
         return joblib.load(artifact)
     except NotImplementedError:
-        # Native benchmark artifacts use joblib.dump's uncompressed default.
         from joblib.numpy_pickle import NumpyUnpickler
         class PortableJoblibUnpickler(_PortablePaths, NumpyUnpickler):
             pass
@@ -45,11 +43,10 @@ def _load_joblib_checkpoint(artifact):
 
 
 def restore_run(entry, device="cpu", batch_size=32):
-    device = check_device(device)
     artifact = Path(entry["artifact"])
     name = entry["model"]
     model_class = MODEL_CLASSES[name]
-    # These are locally produced/trusted checkpoints, including dataclass configs.
+    device = check_device(device) if model_class.requires_training else "cpu"
     if not model_class.requires_training:
         saved = {"config": json.loads(artifact.read_text(encoding="utf-8"))}
     elif name == "xgboost":
@@ -57,7 +54,6 @@ def restore_run(entry, device="cpu", batch_size=32):
     else:
         saved = _load_torch_checkpoint(artifact)
     config = {**saved["config"], "device": device, "batch_size": batch_size}
-    # Older checkpoints stored these with the model hyperparameters.
     config.pop("output_dir", None)
     config.pop("optimizer", None)
     if config["seed"] != int(entry["seed"]):

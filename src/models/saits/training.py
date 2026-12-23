@@ -18,7 +18,7 @@ LOGGER = logging.getLogger("src.models.saits")
 class _SAITSBackend:
     def __init__(self, config: SAITSConfig) -> None:
         self.config = config
-        wants_gpu = config.device.lower() in {"gpu", "cuda"}
+        wants_gpu = config.device == "cuda"
         self.device = torch.device("cuda" if wants_gpu and torch.cuda.is_available() else "cpu")
         torch.manual_seed(config.seed)
         self.network = SAITSNetwork(config).to(self.device)
